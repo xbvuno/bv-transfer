@@ -109,7 +109,7 @@ describe('CLI argument parsing', () => {
     ).rejects.toThrow();
   });
 
-  it('parses -c/--compress, --https, --overwrite, and --concurrency flags', async () => {
+  it('parses -c/--compress, --tar, --https, -o/--overwrite, and --concurrency flags', async () => {
     const onServe = vi.fn();
     const onGet = vi.fn();
     const program = createProgram({ onServe, onGet });
@@ -121,6 +121,7 @@ describe('CLI argument parsing', () => {
       '-s',
       './dir',
       '-c',
+      '--tar',
       '--https',
     ]);
 
@@ -128,6 +129,7 @@ describe('CLI argument parsing', () => {
       expect.objectContaining({
         targetPath: './dir',
         compress: true,
+        tar: true,
         https: true,
       }),
     );
@@ -140,8 +142,9 @@ describe('CLI argument parsing', () => {
       '-g',
       './out',
       '-c',
+      '--tar',
       '--https',
-      '--overwrite',
+      '-o',
       '--concurrency',
       '8',
     ]);
@@ -150,6 +153,7 @@ describe('CLI argument parsing', () => {
       expect.objectContaining({
         destination: './out',
         compress: true,
+        tar: true,
         https: true,
         overwrite: true,
         concurrency: 8,

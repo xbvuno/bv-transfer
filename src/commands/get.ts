@@ -7,7 +7,11 @@ import {
   DEFAULT_DISCOVERY_TIMEOUT_MS,
   DEFAULT_PORT,
 } from '../constants.js';
-import { downloadFilesParallel, fetchHostManifest } from '../core/client.js';
+import {
+  downloadFilesParallel,
+  downloadFolderTar,
+  fetchHostManifest,
+} from '../core/client.js';
 import { discoverHosts } from '../core/discovery.js';
 import type { DiscoveredHost, SelectableEntry } from '../types.js';
 import { formatBytes, parseHostAddress } from '../utils/network.js';
@@ -19,6 +23,7 @@ export interface RunGetCommandOptions {
   pin?: string;
   https?: boolean;
   compress?: boolean;
+  tar?: boolean;
   overwrite?: boolean;
   concurrency?: number;
 }
@@ -161,66 +166,124 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
     throw err;
   }
 
-  const tasks = selected.flatMap(({ host, entry }) =>
-    entry.files.map((file) => ({ host, file })),
-  );
+  const tarTargets: SelectedTarget[] = [];
+  const fileTasks: Array<{ host: DiscoveredHost; file: SelectableEntry['files'][number] }> = [];
 
-  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+  for (const target of selected) {
+    const useTar =
+      target.entry.kind === 'folder' &&
+      Boolean(options.tar || target.host.serverPrefersTar);
+    if (useTar) {
+      tarTargets.push(target);
+    } else {
+      for (const file of target.entry.files) {
+        fileTasks.push({ host: target.host, file });
+      }
+    }
+  }
+
+  let downloadedFiles = 0;
+  let skippedFiles = 0;
+  let errorCount = 0;
+  let totalBytes = 0;
+
   console.log();
-  const dlSpinner = ora(
-    `Downloading ${tasks.length} file(s) (concurrency: ${Math.min(concurrency, tasks.length)})...`,
-  ).start();
 
-  let completedCount = 0;
-
-  const { succeeded, failed } = await downloadFilesParallel(tasks, destDir, {
-    concurrency,
-    compress: options.compress,
-    overwrite: options.overwrite,
-    onFileComplete: (result) => {
-      completedCount += 1;
-      const tags: string[] = [];
-      if (result.verified) tags.push(chalk.green('sha256 ✓'));
-      if (result.compressed) tags.push(chalk.magenta('gzip'));
-      if (result.renamed) {
-        tags.push(chalk.yellow(`saved as ${path.basename(result.savedPath)}`));
-      }
-      const suffix = tags.length > 0 ? ` ${chalk.dim(`[${tags.join(', ')}]`)}` : '';
-      dlSpinner.stopAndPersist({
-        symbol: chalk.green('✔'),
-        text: `Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
+  // 1. Stream folders via tar when --tar is enabled
+  for (const { host, entry } of tarTargets) {
+    const tarSpinner = ora(
+      `Streaming ${chalk.blue.bold(entry.name)} via tar ${chalk.dim(`(${entry.fileCount} files, ${formatBytes(entry.totalSize)})`)}...`,
+    ).start();
+    try {
+      const result = await downloadFolderTar(host, entry, destDir, {
+        compress: options.compress,
+        overwrite: options.overwrite,
+        onProgress: (received, total) => {
+          const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 100;
+          tarSpinner.text = `Streaming ${chalk.blue.bold(entry.name)} via tar ${chalk.cyan(`${pct}%`)} ${chalk.dim(`(${formatBytes(received)})`)}`;
+        },
       });
-      if (completedCount < tasks.length) {
-        dlSpinner.start(`Downloading ${completedCount}/${tasks.length} file(s)...`);
-      }
-    },
-    onFileError: (task, error) => {
-      completedCount += 1;
-      dlSpinner.stopAndPersist({
-        symbol: chalk.red('✖'),
-        text: chalk.red(`${task.file.fileName}: ${error.message}`),
-      });
+      downloadedFiles += result.fileCount;
+      totalBytes += result.totalSize;
+      const modeTag = result.compressed ? chalk.magenta('tar.gz') : chalk.cyan('tar');
+      tarSpinner.succeed(
+        `Extracted ${chalk.green(entry.name)} ${chalk.dim(`(${result.fileCount} files, ${formatBytes(result.totalSize)}) [${modeTag}]`)}`,
+      );
+    } catch (err) {
+      errorCount += 1;
       process.exitCode = 1;
-      if (completedCount < tasks.length) {
-        dlSpinner.start(`Downloading ${completedCount}/${tasks.length} file(s)...`);
-      }
-    },
-  });
+      tarSpinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
+    }
+  }
 
-  dlSpinner.stop();
+  // 2. Download remaining individual files / non-tar folders concurrently
+  if (fileTasks.length > 0) {
+    const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+    const dlSpinner = ora(
+      `Downloading ${fileTasks.length} file(s) (concurrency: ${Math.min(concurrency, fileTasks.length)})...`,
+    ).start();
 
-  const totalBytes = succeeded.reduce((sum, item) => sum + item.file.size, 0);
+    let completedCount = 0;
+
+    const { succeeded, failed } = await downloadFilesParallel(fileTasks, destDir, {
+      concurrency,
+      compress: options.compress,
+      overwrite: options.overwrite,
+      onFileComplete: (result) => {
+        completedCount += 1;
+        if (result.skipped) {
+          skippedFiles += 1;
+          dlSpinner.stopAndPersist({
+            symbol: chalk.yellow('↷'),
+            text: `${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(already exists — use -o to overwrite)')}`,
+          });
+        } else {
+          downloadedFiles += 1;
+          totalBytes += result.file.size;
+          const tags: string[] = [];
+          if (result.verified) tags.push(chalk.green('sha256 ✓'));
+          if (result.compressed) tags.push(chalk.magenta('gzip'));
+          const suffix = tags.length > 0 ? ` ${chalk.dim(`[${tags.join(', ')}]`)}` : '';
+          dlSpinner.stopAndPersist({
+            symbol: chalk.green('✔'),
+            text: `Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
+          });
+        }
+        if (completedCount < fileTasks.length) {
+          dlSpinner.start(`Downloading ${completedCount}/${fileTasks.length} file(s)...`);
+        }
+      },
+      onFileError: (task, error) => {
+        completedCount += 1;
+        errorCount += 1;
+        dlSpinner.stopAndPersist({
+          symbol: chalk.red('✖'),
+          text: chalk.red(`${task.file.fileName}: ${error.message}`),
+        });
+        process.exitCode = 1;
+        if (completedCount < fileTasks.length) {
+          dlSpinner.start(`Downloading ${completedCount}/${fileTasks.length} file(s)...`);
+        }
+      },
+    });
+
+    dlSpinner.stop();
+    void succeeded;
+    void failed;
+  }
+
   console.log();
-  if (failed.length === 0) {
+  const skipNote = skippedFiles > 0 ? `, ${skippedFiles} skipped` : '';
+  if (errorCount === 0) {
     console.log(
       chalk.green.bold(
-        `Done! Downloaded ${succeeded.length}/${tasks.length} file(s) (${formatBytes(totalBytes)}) into ${destDir}`,
+        `Done! Downloaded ${downloadedFiles} file(s) (${formatBytes(totalBytes)})${skipNote} into ${destDir}`,
       ),
     );
   } else {
     console.log(
       chalk.yellow.bold(
-        `Finished with ${failed.length} error(s): downloaded ${succeeded.length}/${tasks.length} file(s) (${formatBytes(totalBytes)}) into ${destDir}`,
+        `Finished with ${errorCount} error(s): downloaded ${downloadedFiles} file(s) (${formatBytes(totalBytes)})${skipNote} into ${destDir}`,
       ),
     );
   }

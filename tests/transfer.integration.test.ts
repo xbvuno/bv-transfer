@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { downloadFile, downloadFilesParallel, fetchHostManifest } from '../src/core/client.js';
+import {
+  downloadFile,
+  downloadFilesParallel,
+  downloadFolderTar,
+  fetchHostManifest,
+} from '../src/core/client.js';
 import { startShareServer, type ShareServerHandle } from '../src/core/server.js';
 
 describe('end-to-end client <-> server file transfer', () => {
@@ -104,7 +109,7 @@ describe('end-to-end client <-> server file transfer', () => {
     expect(fs.readFileSync(zipRes.savedPath).equals(fakeZip)).toBe(true);
   });
 
-  it('auto-renames conflicting files by default and overwrites when overwrite=true', async () => {
+  it('skips existing files by default and overwrites when overwrite=true', async () => {
     fs.writeFileSync(path.join(sourceDir, 'note.txt'), 'fresh content');
 
     const server = await startShareServer({
@@ -117,20 +122,60 @@ describe('end-to-end client <-> server file transfer', () => {
     const host = await fetchHostManifest('127.0.0.1', server.port);
     const file = Object.values(host.files)[0]!;
 
-    // First download saves as note.txt
+    // First download saves note.txt
     const first = await downloadFile(host, file, destDir);
-    expect(first.renamed).toBe(false);
-    expect(path.basename(first.savedPath)).toBe('note.txt');
+    expect(first.skipped).toBe(false);
+    expect(fs.readFileSync(first.savedPath, 'utf8')).toBe('fresh content');
 
-    // Second download without overwrite auto-renames to note (1).txt
+    // Modify local file, then re-download without overwrite -> should skip and keep local content
+    fs.writeFileSync(first.savedPath, 'local modified content');
     const second = await downloadFile(host, file, destDir, { overwrite: false });
-    expect(second.renamed).toBe(true);
-    expect(path.basename(second.savedPath)).toBe('note (1).txt');
+    expect(second.skipped).toBe(true);
+    expect(fs.readFileSync(first.savedPath, 'utf8')).toBe('local modified content');
 
-    // Third download with overwrite=true overwrites note.txt
+    // Re-download with overwrite=true -> should replace local content
     const third = await downloadFile(host, file, destDir, { overwrite: true });
-    expect(third.renamed).toBe(false);
-    expect(path.basename(third.savedPath)).toBe('note.txt');
+    expect(third.skipped).toBe(false);
+    expect(fs.readFileSync(third.savedPath, 'utf8')).toBe('fresh content');
+  });
+
+  it('streams folders via tar / tar.gz and respects skip-existing vs overwrite', async () => {
+    fs.mkdirSync(path.join(sourceDir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(sourceDir, 'a.txt'), 'alpha-content\n'.repeat(100));
+    fs.writeFileSync(path.join(sourceDir, 'sub', 'b.txt'), 'beta-content');
+
+    const server = await startShareServer({
+      targetPath: sourceDir,
+      port: 18708,
+      tar: true,
+      compress: true,
+      enableDiscovery: false,
+    });
+    activeServers.push(server);
+
+    const host = await fetchHostManifest('127.0.0.1', server.port);
+    expect(host.serverPrefersTar).toBe(true);
+
+    const rootName = path.basename(sourceDir);
+    const entry = host.entries[0]!;
+
+    // First streaming tar.gz extraction
+    const tarRes = await downloadFolderTar(host, entry, destDir, { compress: true });
+    expect(tarRes.compressed).toBe(true);
+    expect(tarRes.fileCount).toBe(2);
+    const extractedA = path.join(destDir, rootName, 'a.txt');
+    const extractedB = path.join(destDir, rootName, 'sub', 'b.txt');
+    expect(fs.readFileSync(extractedA, 'utf8')).toBe('alpha-content\n'.repeat(100));
+    expect(fs.readFileSync(extractedB, 'utf8')).toBe('beta-content');
+
+    // Modify local file -> re-extract without overwrite should preserve local file
+    fs.writeFileSync(extractedB, 'keep-me');
+    await downloadFolderTar(host, entry, destDir, { compress: false, overwrite: false });
+    expect(fs.readFileSync(extractedB, 'utf8')).toBe('keep-me');
+
+    // Re-extract with overwrite=true should restore remote file
+    await downloadFolderTar(host, entry, destDir, { compress: false, overwrite: true });
+    expect(fs.readFileSync(extractedB, 'utf8')).toBe('beta-content');
   });
 
   it('supports encrypted HTTPS transfers with an ephemeral self-signed TLS certificate', async () => {
