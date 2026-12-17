@@ -1,0 +1,90 @@
+export interface DeviceInfo {
+  alias: string;
+  version: string;
+  deviceModel: string;
+  deviceType: 'mobile' | 'desktop' | 'web' | 'headless' | 'server';
+  fingerprint: string;
+  port: number;
+  protocol: 'http' | 'https';
+  download: boolean;
+}
+
+export interface MulticastAnnouncement extends DeviceInfo {
+  announce?: boolean;
+}
+
+export interface FileMetadata {
+  id: string;
+  fileName: string;
+  size: number;
+  fileType: string;
+}
+
+export interface IndexedFile {
+  metadata: FileMetadata;
+  absolutePath: string;
+}
+
+export interface ScanResult {
+  rootPath: string;
+  rootName: string;
+  isDirectory: boolean;
+  files: Record<string, FileMetadata>;
+  fileMap: Map<string, IndexedFile>;
+  totalSize: number;
+  fileCount: number;
+}
+
+export interface PrepareDownloadResponse {
+  sessionId: string;
+  info: DeviceInfo;
+  files: Record<string, FileMetadata>;
+}
+
+export interface SelectableEntry {
+  kind: 'file' | 'folder';
+  /** Display name (folders include a trailing '/') */
+  name: string;
+  totalSize: number;
+  fileCount: number;
+  files: FileMetadata[];
+}
+
+export interface DiscoveredPeer {
+  ip: string;
+  port: number;
+  info: DeviceInfo;
+}
+
+export interface DiscoveredHost {
+  ip: string;
+  port: number;
+  info: DeviceInfo;
+  sessionId: string;
+  files: Record<string, FileMetadata>;
+  entries: SelectableEntry[];
+}
+
+export interface ServeOptions {
+  targetPath: string;
+  port?: number;
+  strictPort?: boolean;
+  alias?: string;
+  pin?: string;
+  multicastPort?: number;
+  enableDiscovery?: boolean;
+  onDownload?: (event: DownloadEvent) => void;
+}
+
+export interface DownloadEvent {
+  clientIp: string;
+  fileName: string;
+  size: number;
+}
+
+export interface GetOptions {
+  destination: string;
+  from?: string;
+  timeout?: number;
+  pin?: string;
+}
