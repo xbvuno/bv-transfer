@@ -61,6 +61,7 @@ export interface DiscoveredHost {
   port: number;
   protocol: 'http' | 'https';
   serverPrefersCompress?: boolean;
+  serverPrefersTar?: boolean;
   info: DeviceInfo;
   sessionId: string;
   files: Record<string, FileMetadata>;
@@ -75,6 +76,7 @@ export interface ServeOptions {
   pin?: string;
   https?: boolean;
   compress?: boolean;
+  tar?: boolean;
   multicastPort?: number;
   enableDiscovery?: boolean;
   onDownload?: (event: DownloadEvent) => void;
@@ -94,6 +96,7 @@ export interface GetOptions {
   pin?: string;
   https?: boolean;
   compress?: boolean;
+  tar?: boolean;
   overwrite?: boolean;
   concurrency?: number;
 }

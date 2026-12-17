@@ -5,13 +5,15 @@ import https from 'node:https';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
 import zlib from 'node:zlib';
+import * as tar from 'tar';
 import { DEFAULT_CONCURRENCY, HTTP_REQUEST_TIMEOUT_MS } from '../constants.js';
-import type { DiscoveredHost, FileMetadata, PrepareDownloadResponse } from '../types.js';
-import {
-  groupFilesIntoEntries,
-  resolveConflictFreePath,
-  resolveSafeDestination,
-} from '../utils/files.js';
+import type {
+  DiscoveredHost,
+  FileMetadata,
+  PrepareDownloadResponse,
+  SelectableEntry,
+} from '../types.js';
+import { groupFilesIntoEntries, resolveSafeDestination } from '../utils/files.js';
 
 export interface FetchManifestOptions {
   pin?: string;
@@ -29,10 +31,18 @@ export interface DownloadFileOptions {
 export interface DownloadFileResult {
   file: FileMetadata;
   savedPath: string;
-  renamed: boolean;
+  skipped: boolean;
   compressed: boolean;
   sha256: string;
   verified: boolean;
+}
+
+export interface DownloadTarResult {
+  entry: SelectableEntry;
+  destDir: string;
+  compressed: boolean;
+  fileCount: number;
+  totalSize: number;
 }
 
 function sendHttpRequest(
@@ -123,6 +133,7 @@ export async function fetchHostManifest(
     port,
     protocol,
     serverPrefersCompress: res.headers['x-bv-compress'] === '1',
+    serverPrefersTar: res.headers['x-bv-tar'] === '1',
     info: data.info,
     sessionId: data.sessionId,
     files: data.files,
@@ -135,7 +146,8 @@ export async function fetchHostManifest(
  * - HTTP and self-signed HTTPS
  * - On-the-fly gzip decompression when requested (`compress: true`)
  * - Streaming SHA-256 integrity verification (`X-File-SHA256`)
- * - Safe path-traversal protection and filename conflict handling (`overwrite` vs auto-rename)
+ * - Safe path-traversal protection
+ * - Skipping existing files by default (pass `overwrite: true` to replace)
  */
 export async function downloadFile(
   host: DiscoveredHost,
@@ -151,10 +163,20 @@ export async function downloadFile(
       : (optionsOrProgress ?? {});
 
   const safePath = resolveSafeDestination(destDir, file.fileName);
-  await fs.promises.mkdir(path.dirname(safePath), { recursive: true });
 
-  const destPath = resolveConflictFreePath(safePath, options.overwrite ?? false);
-  const renamed = destPath !== safePath;
+  // Default behavior: skip files that already exist unless --overwrite (-o) is enabled
+  if (!options.overwrite && fs.existsSync(safePath)) {
+    return {
+      file,
+      savedPath: safePath,
+      skipped: true,
+      compressed: false,
+      sha256: '',
+      verified: false,
+    };
+  }
+
+  await fs.promises.mkdir(path.dirname(safePath), { recursive: true });
 
   const url = new URL(`${host.protocol}://${host.ip}:${host.port}/api/localsend/v2/download`);
   url.searchParams.set('sessionId', host.sessionId);
@@ -188,7 +210,7 @@ export async function downloadFile(
   const totalBytes = originalSizeHeader ? Number(originalSizeHeader) : file.size;
 
   const hash = crypto.createHash('sha256');
-  const writeStream = fs.createWriteStream(destPath);
+  const writeStream = fs.createWriteStream(safePath);
   let receivedBytes = 0;
 
   const sourceStream: Readable = isGzip ? res.pipe(zlib.createGunzip()) : res;
@@ -209,7 +231,7 @@ export async function downloadFile(
       sourceStream.pipe(writeStream);
     });
   } catch (err) {
-    await fs.promises.rm(destPath, { force: true }).catch(() => {});
+    await fs.promises.rm(safePath, { force: true }).catch(() => {});
     throw err;
   }
 
@@ -217,7 +239,7 @@ export async function downloadFile(
   const shouldVerify = options.verifyChecksum !== false && expectedSha256 !== undefined;
 
   if (shouldVerify && actualSha256 !== expectedSha256) {
-    await fs.promises.rm(destPath, { force: true }).catch(() => {});
+    await fs.promises.rm(safePath, { force: true }).catch(() => {});
     throw new Error(
       `SHA-256 checksum mismatch for "${file.fileName}" (expected ${expectedSha256}, got ${actualSha256}).`,
     );
@@ -225,11 +247,76 @@ export async function downloadFile(
 
   return {
     file,
-    savedPath: destPath,
-    renamed,
+    savedPath: safePath,
+    skipped: false,
     compressed: isGzip,
     sha256: actualSha256,
     verified: shouldVerify,
+  };
+}
+
+/**
+ * Downloads an entire served directory in a single streaming tar (or tar.gz) request,
+ * extracting directly into `destDir` with zero temporary archive files on disk.
+ * Existing files are skipped unless `overwrite: true` is passed.
+ */
+export async function downloadFolderTar(
+  host: DiscoveredHost,
+  entry: SelectableEntry,
+  destDir: string,
+  options: Pick<DownloadFileOptions, 'compress' | 'overwrite' | 'onProgress'> = {},
+): Promise<DownloadTarResult> {
+  await fs.promises.mkdir(destDir, { recursive: true });
+
+  const url = new URL(`${host.protocol}://${host.ip}:${host.port}/api/localsend/v2/download-tar`);
+  url.searchParams.set('sessionId', host.sessionId);
+
+  const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
+  const headers: Record<string, string> = wantCompress ? { 'Accept-Encoding': 'gzip' } : {};
+
+  let res: http.IncomingMessage;
+  try {
+    res = await sendHttpRequest(host.protocol, url, 'GET', headers, 120_000);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw new Error(`Tar download failed for "${entry.name}" from ${host.ip}:${host.port} (${reason})`);
+  }
+
+  const statusCode = res.statusCode ?? 0;
+  if (statusCode < 200 || statusCode >= 300) {
+    res.resume();
+    throw new Error(
+      `Failed to stream tar archive for "${entry.name}" from ${host.ip}:${host.port} (HTTP ${statusCode}).`,
+    );
+  }
+
+  const isGzip = String(res.headers['content-encoding'] ?? '').toLowerCase() === 'gzip';
+  const totalBytes = entry.totalSize;
+  let receivedBytes = 0;
+
+  async function* trackedChunks(): AsyncIterable<Uint8Array> {
+    for await (const chunk of res) {
+      const buf = chunk as Buffer;
+      receivedBytes += buf.length;
+      options.onProgress?.(receivedBytes, totalBytes);
+      yield buf;
+    }
+  }
+
+  await tar.x({
+    cwd: path.resolve(destDir),
+    // keep: true skips existing files instead of overwriting them
+    keep: !options.overwrite,
+    preservePaths: false,
+    input: trackedChunks(),
+  });
+
+  return {
+    entry,
+    destDir: path.resolve(destDir),
+    compressed: isGzip,
+    fileCount: entry.fileCount,
+    totalSize: entry.totalSize,
   };
 }
 

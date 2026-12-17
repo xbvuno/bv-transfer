@@ -13,6 +13,7 @@ export interface RunServeCommandOptions {
   pin?: string;
   https?: boolean;
   compress?: boolean;
+  tar?: boolean;
 }
 
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
@@ -27,6 +28,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       pin: options.pin,
       https: options.https,
       compress: options.compress,
+      tar: options.tar,
       onDownload: (event) => {
         const time = new Date().toLocaleTimeString();
         const gzipBadge = event.compressed ? chalk.magenta(' [gzip]') : '';
@@ -68,6 +70,9 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     }
     if (options.compress) {
       console.log(`  ${chalk.bold('Compression:')} ${chalk.magenta('gzip enabled (streaming)')}`);
+    }
+    if (options.tar && handle.scan.isDirectory) {
+      console.log(`  ${chalk.bold('Tar stream:')}  ${chalk.cyan('enabled (single-request folder streaming)')}`);
     }
     if (options.pin) {
       console.log(`  ${chalk.bold('PIN:')}         ${chalk.yellow(options.pin)}`);

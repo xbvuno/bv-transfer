@@ -4,7 +4,10 @@ import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import zlib from 'node:zlib';
+import * as tar from 'tar';
 import { DEFAULT_PORT, MAX_PORT_ATTEMPTS, PROTOCOL_VERSION } from '../constants.js';
 import type {
   DeviceInfo,
@@ -86,6 +89,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
   const alias = options.alias?.trim() || os.hostname();
   const useHttps = options.https ?? false;
   const preferCompress = options.compress ?? false;
+  const preferTar = options.tar ?? false;
   const sessionId = crypto.randomUUID();
   const requestedPort = options.port ?? DEFAULT_PORT;
   const strictPort = options.strictPort ?? false;
@@ -145,7 +149,72 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
         if (preferCompress) {
           extraHeaders['X-BV-Compress'] = '1';
         }
+        if (preferTar && scan.isDirectory) {
+          extraHeaders['X-BV-Tar'] = '1';
+        }
         sendJson(res, 200, payload, extraHeaders);
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/localsend/v2/download-tar') {
+        const reqSessionId = url.searchParams.get('sessionId');
+        if (!reqSessionId) {
+          sendJson(res, 400, { message: 'Missing required query parameter: sessionId.' });
+          return;
+        }
+        if (reqSessionId !== sessionId) {
+          sendJson(res, 403, { message: 'Invalid sessionId.' });
+          return;
+        }
+        if (!scan.isDirectory) {
+          sendJson(res, 400, { message: 'Tar streaming is only available when serving a directory.' });
+          return;
+        }
+
+        const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase();
+        const willCompress = acceptEncoding.includes('gzip');
+        const archiveName = willCompress ? `${scan.rootName}.tar.gz` : `${scan.rootName}.tar`;
+        const encodedArchiveName = encodeURIComponent(archiveName);
+
+        const headers: http.OutgoingHttpHeaders = {
+          'Content-Type': willCompress ? 'application/gzip' : 'application/x-tar',
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodedArchiveName}`,
+          'X-Original-Size': String(scan.totalSize),
+        };
+        if (willCompress) {
+          headers['Content-Encoding'] = 'gzip';
+        }
+
+        res.writeHead(200, headers);
+
+        const webTarStream = tar.c(
+          {
+            cwd: path.dirname(scan.rootPath),
+            portable: true,
+            gzip: willCompress,
+          },
+          [scan.rootName],
+        );
+
+        const nodeTarStream = Readable.fromWeb(webTarStream as unknown as NodeWebReadableStream);
+        nodeTarStream.on('error', () => {
+          if (!res.headersSent) {
+            sendJson(res, 500, { message: 'Failed to stream tar archive.' });
+          } else {
+            res.destroy();
+          }
+        });
+
+        res.on('finish', () => {
+          options.onDownload?.({
+            clientIp: normalizeClientIp(req.socket.remoteAddress),
+            fileName: `${scan.rootName}/ (tar)`,
+            size: scan.totalSize,
+            compressed: willCompress,
+          });
+        });
+
+        nodeTarStream.pipe(res);
         return;
       }
 

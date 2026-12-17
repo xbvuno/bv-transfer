@@ -56,6 +56,7 @@ interface RawCliOptions {
   timeout?: number;
   pin?: string;
   compress?: boolean;
+  tar?: boolean;
   https?: boolean;
   overwrite?: boolean;
   concurrency?: number;
@@ -91,8 +92,9 @@ export function createProgram(
       parseTimeoutOption,
     )
     .option('-c, --compress', 'Enable on-the-fly gzip streaming compression for compressible files')
+    .option('--tar', 'Stream folders as a single tar/tar.gz archive (fastest for many small files)')
     .option('--https', 'Use encrypted HTTPS with an ephemeral self-signed TLS certificate')
-    .option('--overwrite', 'Overwrite existing files instead of auto-renaming (e.g. file (1).txt)')
+    .option('-o, --overwrite', 'Overwrite existing files instead of skipping them')
     .option(
       '--concurrency <number>',
       `Max parallel file downloads (default: ${DEFAULT_CONCURRENCY}, range: 1-16)`,
@@ -121,6 +123,7 @@ export function createProgram(
           pin: opts.pin,
           https: opts.https,
           compress: opts.compress,
+          tar: opts.tar,
         });
         return;
       }
@@ -133,6 +136,7 @@ export function createProgram(
         pin: opts.pin,
         https: opts.https,
         compress: opts.compress,
+        tar: opts.tar,
         overwrite: opts.overwrite,
         concurrency: opts.concurrency,
       });
