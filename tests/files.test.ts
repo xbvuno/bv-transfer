@@ -1,0 +1,116 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { FileMetadata } from '../src/types.js';
+import { groupFilesIntoEntries, resolveSafeDestination, scanPath } from '../src/utils/files.js';
+
+describe('files utilities', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bv-transfer-files-test-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  describe('scanPath', () => {
+    it('throws when the target path does not exist', () => {
+      expect(() => scanPath(path.join(tempDir, 'does-not-exist'))).toThrow(/does not exist/i);
+    });
+
+    it('scans a single file with accurate metadata and MIME type', () => {
+      const filePath = path.join(tempDir, 'hello.txt');
+      fs.writeFileSync(filePath, 'hello world');
+
+      const result = scanPath(filePath);
+      expect(result.isDirectory).toBe(false);
+      expect(result.fileCount).toBe(1);
+      expect(result.totalSize).toBe(11);
+
+      const first = Object.values(result.files)[0];
+      expect(first).toBeDefined();
+      expect(first?.fileName).toBe('hello.txt');
+      expect(first?.size).toBe(11);
+      expect(first?.fileType).toBe('text/plain');
+    });
+
+    it('recursively scans nested directories using POSIX relative paths', () => {
+      fs.writeFileSync(path.join(tempDir, 'root.json'), '{}');
+      fs.mkdirSync(path.join(tempDir, 'folder', 'sub'), { recursive: true });
+      fs.writeFileSync(path.join(tempDir, 'folder', 'a.txt'), 'aaa');
+      fs.writeFileSync(path.join(tempDir, 'folder', 'sub', 'b.bin'), Buffer.from([1, 2, 3, 4]));
+
+      const result = scanPath(tempDir);
+      expect(result.isDirectory).toBe(true);
+      expect(result.fileCount).toBe(3);
+      expect(result.totalSize).toBe(2 + 3 + 4);
+
+      const fileNames = Object.values(result.files).map((f) => f.fileName).sort();
+      expect(fileNames).toEqual(['folder/a.txt', 'folder/sub/b.bin', 'root.json']);
+    });
+
+    it('handles an empty directory cleanly', () => {
+      const result = scanPath(tempDir);
+      expect(result.isDirectory).toBe(true);
+      expect(result.fileCount).toBe(0);
+      expect(result.totalSize).toBe(0);
+      expect(Object.keys(result.files)).toHaveLength(0);
+    });
+  });
+
+  describe('groupFilesIntoEntries', () => {
+    it('collapses nested paths into top-level folders and keeps top-level files separate', () => {
+      const files: Record<string, FileMetadata> = {
+        f1: { id: 'f1', fileName: 'file.1', size: 100, fileType: 'application/octet-stream' },
+        f2: { id: 'f2', fileName: 'folder/a.txt', size: 200, fileType: 'text/plain' },
+        f3: { id: 'f3', fileName: 'folder/sub/b.txt', size: 300, fileType: 'text/plain' },
+        f4: { id: 'f4', fileName: 'casda', size: 50, fileType: 'application/octet-stream' },
+      };
+
+      const entries = groupFilesIntoEntries(files);
+      expect(entries).toHaveLength(3);
+
+      // Folders first, then files alphabetically
+      expect(entries[0]).toMatchObject({
+        kind: 'folder',
+        name: 'folder/',
+        fileCount: 2,
+        totalSize: 500,
+      });
+      expect(entries[1]).toMatchObject({
+        kind: 'file',
+        name: 'casda',
+        fileCount: 1,
+        totalSize: 50,
+      });
+      expect(entries[2]).toMatchObject({
+        kind: 'file',
+        name: 'file.1',
+        fileCount: 1,
+        totalSize: 100,
+      });
+    });
+  });
+
+  describe('resolveSafeDestination', () => {
+    it('resolves valid relative file and folder paths inside baseDir', () => {
+      const resolved = resolveSafeDestination(tempDir, 'folder/sub/file.txt');
+      expect(resolved).toBe(path.join(tempDir, 'folder', 'sub', 'file.txt'));
+    });
+
+    it('blocks path traversal attempts', () => {
+      expect(() => resolveSafeDestination(tempDir, '../secret.txt')).toThrow(/traversal/i);
+      expect(() => resolveSafeDestination(tempDir, 'folder/../../etc/passwd')).toThrow(/traversal/i);
+      expect(() => resolveSafeDestination(tempDir, '..\\windows\\system32')).toThrow(/traversal/i);
+    });
+
+    it('blocks absolute paths', () => {
+      expect(() => resolveSafeDestination(tempDir, '/etc/passwd')).toThrow(/absolute/i);
+      expect(() => resolveSafeDestination(tempDir, 'C:\\Windows\\win.ini')).toThrow(/absolute/i);
+      expect(() => resolveSafeDestination(tempDir, '\\\\server\\share\\file.txt')).toThrow(/absolute/i);
+    });
+  });
+});
