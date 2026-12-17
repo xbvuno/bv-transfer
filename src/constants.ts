@@ -1,5 +1,5 @@
 export const APP_NAME = 'bv-transfer';
-export const APP_VERSION = '1.1.0';
+export const APP_VERSION = '1.1.1';
 
 /**
  * Default TCP (HTTP) and UDP (Multicast) port.

@@ -1,6 +1,6 @@
 {
   "name": "bv-transfer",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Fast, zero-config LAN file and folder transfer CLI inspired by LocalSend",
   "type": "module",
   "bin": {
