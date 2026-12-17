@@ -13,7 +13,11 @@ import type {
   PrepareDownloadResponse,
   SelectableEntry,
 } from '../types.js';
-import { groupFilesIntoEntries, resolveSafeDestination } from '../utils/files.js';
+import {
+  computeFileSha256,
+  groupFilesIntoEntries,
+  resolveSafeDestination,
+} from '../utils/files.js';
 
 export interface FetchManifestOptions {
   pin?: string;
@@ -48,7 +52,7 @@ export interface DownloadTarResult {
 function sendHttpRequest(
   protocol: 'http' | 'https',
   url: URL,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'HEAD',
   headers: Record<string, string>,
   timeoutMs: number,
 ): Promise<http.IncomingMessage> {
@@ -142,12 +146,37 @@ export async function fetchHostManifest(
 }
 
 /**
+ * Queries a host's `HEAD /api/localsend/v2/download` endpoint to fetch the file's SHA-256
+ * without transferring any file payload bytes.
+ */
+export async function fetchRemoteFileSha256(
+  host: DiscoveredHost,
+  file: FileMetadata,
+): Promise<string | null> {
+  const url = new URL(`${host.protocol}://${host.ip}:${host.port}/api/localsend/v2/download`);
+  url.searchParams.set('sessionId', host.sessionId);
+  url.searchParams.set('fileId', file.id);
+
+  try {
+    const res = await sendHttpRequest(host.protocol, url, 'HEAD', {}, HTTP_REQUEST_TIMEOUT_MS);
+    res.resume();
+    if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
+      return null;
+    }
+    const header = res.headers['x-file-sha256'];
+    return typeof header === 'string' && header.length > 0 ? header.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Downloads a single file from a host into `destDir`, supporting:
  * - HTTP and self-signed HTTPS
  * - On-the-fly gzip decompression when requested (`compress: true`)
- * - Streaming SHA-256 integrity verification (`X-File-SHA256`)
+ * - 2-level smart skip: checks size first, then compares local vs remote SHA-256 via HEAD
+ * - Atomic `.bvpart` temporary file write + rename only after SHA-256 verification succeeds
  * - Safe path-traversal protection
- * - Skipping existing files by default (pass `overwrite: true` to replace)
  */
 export async function downloadFile(
   host: DiscoveredHost,
@@ -164,19 +193,29 @@ export async function downloadFile(
 
   const safePath = resolveSafeDestination(destDir, file.fileName);
 
-  // Default behavior: skip files that already exist unless --overwrite (-o) is enabled
+  // 2-level smart skip: only skip if existing file has exact same size AND identical SHA-256
   if (!options.overwrite && fs.existsSync(safePath)) {
-    return {
-      file,
-      savedPath: safePath,
-      skipped: true,
-      compressed: false,
-      sha256: '',
-      verified: false,
-    };
+    const localStat = fs.statSync(safePath);
+    if (localStat.isFile() && localStat.size === file.size) {
+      const [localSha256, remoteSha256] = await Promise.all([
+        computeFileSha256(safePath),
+        fetchRemoteFileSha256(host, file),
+      ]);
+      if (remoteSha256 && localSha256.toLowerCase() === remoteSha256) {
+        return {
+          file,
+          savedPath: safePath,
+          skipped: true,
+          compressed: false,
+          sha256: localSha256.toLowerCase(),
+          verified: true,
+        };
+      }
+    }
   }
 
   await fs.promises.mkdir(path.dirname(safePath), { recursive: true });
+  const partPath = `${safePath}.bvpart`;
 
   const url = new URL(`${host.protocol}://${host.ip}:${host.port}/api/localsend/v2/download`);
   url.searchParams.set('sessionId', host.sessionId);
@@ -210,7 +249,7 @@ export async function downloadFile(
   const totalBytes = originalSizeHeader ? Number(originalSizeHeader) : file.size;
 
   const hash = crypto.createHash('sha256');
-  const writeStream = fs.createWriteStream(safePath);
+  const writeStream = fs.createWriteStream(partPath);
   let receivedBytes = 0;
 
   const sourceStream: Readable = isGzip ? res.pipe(zlib.createGunzip()) : res;
@@ -220,7 +259,7 @@ export async function downloadFile(
       res.on('error', reject);
       sourceStream.on('error', reject);
       writeStream.on('error', reject);
-      writeStream.on('finish', resolve);
+      writeStream.on('close', resolve);
 
       sourceStream.on('data', (chunk: Buffer) => {
         hash.update(chunk);
@@ -231,7 +270,7 @@ export async function downloadFile(
       sourceStream.pipe(writeStream);
     });
   } catch (err) {
-    await fs.promises.rm(safePath, { force: true }).catch(() => {});
+    await fs.promises.rm(partPath, { force: true }).catch(() => {});
     throw err;
   }
 
@@ -239,11 +278,14 @@ export async function downloadFile(
   const shouldVerify = options.verifyChecksum !== false && expectedSha256 !== undefined;
 
   if (shouldVerify && actualSha256 !== expectedSha256) {
-    await fs.promises.rm(safePath, { force: true }).catch(() => {});
+    await fs.promises.rm(partPath, { force: true }).catch(() => {});
     throw new Error(
       `SHA-256 checksum mismatch for "${file.fileName}" (expected ${expectedSha256}, got ${actualSha256}).`,
     );
   }
+
+  // Atomically promote verified .bvpart file to final destination path
+  await fs.promises.rename(partPath, safePath);
 
   return {
     file,
@@ -327,6 +369,7 @@ export interface ParallelDownloadTask {
 
 export interface ParallelDownloadOptions extends DownloadFileOptions {
   concurrency?: number;
+  onFileProgress?: (task: ParallelDownloadTask, receivedBytes: number, totalBytes: number) => void;
   onFileComplete?: (result: DownloadFileResult) => void;
   onFileError?: (task: ParallelDownloadTask, error: Error) => void;
 }
@@ -356,7 +399,10 @@ export async function downloadFilesParallel(
           compress: options.compress,
           overwrite: options.overwrite,
           verifyChecksum: options.verifyChecksum,
-          onProgress: options.onProgress,
+          onProgress: (received, total) => {
+            options.onProgress?.(received, total);
+            options.onFileProgress?.(current, received, total);
+          },
         });
         succeeded.push(result);
         options.onFileComplete?.(result);

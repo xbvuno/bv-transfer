@@ -80,6 +80,7 @@ export interface ServeOptions {
   multicastPort?: number;
   enableDiscovery?: boolean;
   onDownload?: (event: DownloadEvent) => void;
+  onDownloadProgress?: (event: DownloadProgressEvent) => void;
 }
 
 export interface DownloadEvent {
@@ -87,6 +88,17 @@ export interface DownloadEvent {
   fileName: string;
   size: number;
   compressed?: boolean;
+}
+
+export interface DownloadProgressEvent {
+  transferId: string;
+  clientIp: string;
+  fileName: string;
+  sentBytes: number;
+  totalBytes: number;
+  percent: number;
+  compressed?: boolean;
+  done: boolean;
 }
 
 export interface GetOptions {

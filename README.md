@@ -26,7 +26,8 @@ Share any file or folder over your local Wi-Fi/Ethernet network directly from th
 - **On-the-Fly Gzip Compression (`-c`)** — Streams gzip compression via `node:zlib` for text/code/compressible files (automatically skipping already-compressed media & archives).
 - **SHA-256 Integrity Verification** — Every downloaded file is verified in streaming against the server's `X-File-SHA256` checksum.
 - **Streaming Tar Archives (`--tar`)** — Transfers entire folders in a single streaming `.tar` (or `.tar.gz` with `-c`) request with zero temp files on disk — ideal for projects with thousands of small files.
-- **Safe Conflict Handling** — Automatically skips files that already exist at the destination (zero duplicates); pass `-o, --overwrite` to replace existing files.
+- **Smart SHA-256 Resume & Atomic Writes** — Checks size and `SHA-256` (via `HEAD`) before skipping existing files, automatically re-downloading truncated or modified files, and writes to `.bvpart` until verified. Pass `-o, --overwrite` to force re-download.
+- **Live Progress on Client & Server** — Real-time `%` progress for both total transfer and current file on `--get`, plus live per-client `%` transfer progress on `--serve`.
 - **Optional HTTPS (`--https`)** — Generates an ephemeral self-signed TLS certificate in memory (LocalSend v2 style) for encrypted transfers on untrusted Wi-Fi networks.
 - **Safe & Optional PIN Auth** — Built-in path-traversal protection and optional `--pin` authentication.
 

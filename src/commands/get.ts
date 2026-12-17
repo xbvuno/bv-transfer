@@ -219,23 +219,56 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
   // 2. Download remaining individual files / non-tar folders concurrently
   if (fileTasks.length > 0) {
     const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+    const totalTargetBytes = fileTasks.reduce((sum, t) => sum + t.file.size, 0);
+    const fileBytesMap = new Map<string, number>();
+
+    const taskKey = (host: DiscoveredHost, fileId: string) => `${host.ip}:${host.port}:${fileId}`;
+
+    const formatTotalBanner = () => {
+      let receivedTotal = 0;
+      for (const bytes of fileBytesMap.values()) {
+        receivedTotal += bytes;
+      }
+      const totalPct =
+        totalTargetBytes > 0
+          ? Math.min(100, Math.round((receivedTotal / totalTargetBytes) * 100))
+          : 100;
+      return `${chalk.cyan.bold(`[Total ${totalPct}%`)} ${chalk.dim(`(${formatBytes(receivedTotal)} / ${formatBytes(totalTargetBytes)})]`)}`;
+    };
+
     const dlSpinner = ora(
-      `Downloading ${fileTasks.length} file(s) (concurrency: ${Math.min(concurrency, fileTasks.length)})...`,
+      `${formatTotalBanner()} Downloading ${fileTasks.length} file(s) (concurrency: ${Math.min(concurrency, fileTasks.length)})...`,
     ).start();
 
     let completedCount = 0;
+    let lastRenderTime = 0;
 
     const { succeeded, failed } = await downloadFilesParallel(fileTasks, destDir, {
       concurrency,
       compress: options.compress,
       overwrite: options.overwrite,
+      onFileProgress: (task, received, total) => {
+        fileBytesMap.set(taskKey(task.host, task.file.id), Math.min(received, task.file.size));
+        const now = Date.now();
+        if (now - lastRenderTime >= 80) {
+          lastRenderTime = now;
+          const filePct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 100;
+          dlSpinner.text = `${formatTotalBanner()} Downloading ${chalk.bold(task.file.fileName)} ${chalk.yellow.bold(`${filePct}%`)} ${chalk.dim(`(${formatBytes(received)} / ${formatBytes(total)})`)}`;
+        }
+      },
       onFileComplete: (result) => {
         completedCount += 1;
+        // Mark full file size toward total progress (for both downloaded and skipped files)
+        const matchingTask = fileTasks.find((t) => t.file.id === result.file.id && t.file.fileName === result.file.fileName);
+        if (matchingTask) {
+          fileBytesMap.set(taskKey(matchingTask.host, matchingTask.file.id), result.file.size);
+        }
+
         if (result.skipped) {
           skippedFiles += 1;
           dlSpinner.stopAndPersist({
             symbol: chalk.yellow('↷'),
-            text: `${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(already exists — use -o to overwrite)')}`,
+            text: `${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(identical sha256 — use -o to force)')}`,
           });
         } else {
           downloadedFiles += 1;
@@ -250,7 +283,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
           });
         }
         if (completedCount < fileTasks.length) {
-          dlSpinner.start(`Downloading ${completedCount}/${fileTasks.length} file(s)...`);
+          dlSpinner.start(`${formatTotalBanner()} Downloading ${completedCount}/${fileTasks.length} file(s)...`);
         }
       },
       onFileError: (task, error) => {
@@ -262,7 +295,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         });
         process.exitCode = 1;
         if (completedCount < fileTasks.length) {
-          dlSpinner.start(`Downloading ${completedCount}/${fileTasks.length} file(s)...`);
+          dlSpinner.start(`${formatTotalBanner()} Downloading ${completedCount}/${fileTasks.length} file(s)...`);
         }
       },
     });
