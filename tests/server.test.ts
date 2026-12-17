@@ -49,7 +49,7 @@ describe('share HTTP server', () => {
     const prep = (await prepRes.json()) as PrepareDownloadResponse;
     expect(prep.sessionId).toBe(server.sessionId);
     const fileEntry = Object.values(prep.files)[0];
-    expect(fileEntry?.fileName).toBe('sample.txt');
+    expect(fileEntry?.fileName).toBe(`${path.basename(tempDir)}/sample.txt`);
 
     // GET /api/localsend/v2/download (valid)
     const dlRes = await fetch(

@@ -52,12 +52,26 @@ describe('files utilities', () => {
       fs.writeFileSync(path.join(tempDir, 'folder', 'sub', 'b.bin'), Buffer.from([1, 2, 3, 4]));
 
       const result = scanPath(tempDir);
+      const rootName = path.basename(tempDir);
       expect(result.isDirectory).toBe(true);
       expect(result.fileCount).toBe(3);
       expect(result.totalSize).toBe(2 + 3 + 4);
 
       const fileNames = Object.values(result.files).map((f) => f.fileName).sort();
-      expect(fileNames).toEqual(['folder/a.txt', 'folder/sub/b.bin', 'root.json']);
+      expect(fileNames).toEqual([
+        `${rootName}/folder/a.txt`,
+        `${rootName}/folder/sub/b.bin`,
+        `${rootName}/root.json`,
+      ]);
+
+      // Grouped entries expose the served directory as a single root folder entry
+      const grouped = groupFilesIntoEntries(result.files);
+      expect(grouped).toHaveLength(1);
+      expect(grouped[0]).toMatchObject({
+        kind: 'folder',
+        name: `${rootName}/`,
+        fileCount: 3,
+      });
     });
 
     it('handles an empty directory cleanly', () => {

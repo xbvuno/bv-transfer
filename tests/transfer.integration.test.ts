@@ -43,13 +43,15 @@ describe('end-to-end client <-> server file transfer', () => {
     activeServers.push(server);
 
     const host = await fetchHostManifest('127.0.0.1', server.port);
+    const rootName = path.basename(sourceDir);
     expect(host.info.alias).toBe('TransferSource');
-    expect(host.entries.map((e) => e.name)).toEqual(['docs/', 'archive.bin']);
+    expect(host.entries.map((e) => e.name)).toEqual([`${rootName}/`]);
 
     // Download binary file and verify progress callback + SHA-256 + byte equality
-    const binEntry = host.entries.find((e) => e.name === 'archive.bin')!;
+    const rootEntry = host.entries[0]!;
+    const binFile = rootEntry.files.find((f) => f.fileName.endsWith('/archive.bin'))!;
     let lastReceived = 0;
-    const result = await downloadFile(host, binEntry.files[0]!, destDir, (received) => {
+    const result = await downloadFile(host, binFile, destDir, (received) => {
       lastReceived = received;
     });
     expect(lastReceived).toBe(binaryPayload.length);
@@ -57,15 +59,16 @@ describe('end-to-end client <-> server file transfer', () => {
     expect(result.sha256).toBe(expectedHash);
     expect(fs.readFileSync(result.savedPath).equals(binaryPayload)).toBe(true);
 
-    // Download all files in nested folder entry and verify directory reconstruction
-    const docsEntry = host.entries.find((e) => e.name === 'docs/')!;
-    for (const file of docsEntry.files) {
+    // Download all nested files in the served folder and verify root folder reconstruction
+    for (const file of rootEntry.files.filter((f) => f.id !== binFile.id)) {
       const fileRes = await downloadFile(host, file, destDir);
       expect(fileRes.verified).toBe(true);
     }
 
-    expect(fs.readFileSync(path.join(destDir, 'docs', 'readme.txt'), 'utf8')).toBe('top-level doc');
-    expect(fs.readFileSync(path.join(destDir, 'docs', 'nested', 'notes.md'), 'utf8')).toBe(
+    expect(fs.readFileSync(path.join(destDir, rootName, 'docs', 'readme.txt'), 'utf8')).toBe(
+      'top-level doc',
+    );
+    expect(fs.readFileSync(path.join(destDir, rootName, 'docs', 'nested', 'notes.md'), 'utf8')).toBe(
       '# Deep Notes',
     );
   });
@@ -87,8 +90,8 @@ describe('end-to-end client <-> server file transfer', () => {
     const host = await fetchHostManifest('127.0.0.1', server.port);
     expect(host.serverPrefersCompress).toBe(true);
 
-    const logFile = Object.values(host.files).find((f) => f.fileName === 'server.log')!;
-    const zipFile = Object.values(host.files).find((f) => f.fileName === 'bundle.zip')!;
+    const logFile = Object.values(host.files).find((f) => f.fileName.endsWith('/server.log'))!;
+    const zipFile = Object.values(host.files).find((f) => f.fileName.endsWith('/bundle.zip'))!;
 
     const logRes = await downloadFile(host, logFile, destDir, { compress: true });
     expect(logRes.compressed).toBe(true);
@@ -173,10 +176,13 @@ describe('end-to-end client <-> server file transfer', () => {
       concurrency: 4,
     });
 
+    const rootName = path.basename(sourceDir);
     expect(failed).toHaveLength(0);
     expect(succeeded).toHaveLength(8);
     for (let i = 1; i <= 8; i++) {
-      expect(fs.readFileSync(path.join(destDir, `chunk-${i}.txt`), 'utf8')).toBe(`payload-${i}`);
+      expect(fs.readFileSync(path.join(destDir, rootName, `chunk-${i}.txt`), 'utf8')).toBe(
+        `payload-${i}`,
+      );
     }
   });
 
@@ -198,7 +204,7 @@ describe('end-to-end client <-> server file transfer', () => {
 
     const host = await fetchHostManifest('127.0.0.1', server.port, { pin: '9876' });
     expect(host.entries).toHaveLength(1);
-    expect(host.entries[0]?.name).toBe('secret.txt');
+    expect(host.entries[0]?.name).toBe(`${path.basename(sourceDir)}/`);
   });
 
   it('throws a clear connection error when targeting an unreachable host', async () => {

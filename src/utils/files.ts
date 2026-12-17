@@ -71,7 +71,8 @@ export function scanPath(targetPath: string): ScanResult {
         walk(fullPath);
       } else if (entry.isFile()) {
         const stat = fs.statSync(fullPath);
-        const rel = toPosixRelative(path.relative(resolvedRoot, fullPath));
+        const innerRel = toPosixRelative(path.relative(resolvedRoot, fullPath));
+        const rel = rootName ? `${rootName}/${innerRel}` : innerRel;
         registerFile(fullPath, rel, stat.size);
       }
     }
