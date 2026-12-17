@@ -180,9 +180,22 @@ export async function computeFileSha256(filePath: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const hash = crypto.createHash('sha256');
     const stream = fs.createReadStream(filePath);
+    let digest: string | null = null;
+    let failed = false;
+
     stream.on('data', (chunk) => hash.update(chunk));
-    stream.on('error', reject);
-    stream.on('end', () => resolve(hash.digest('hex')));
+    stream.on('error', (err) => {
+      failed = true;
+      reject(err);
+    });
+    stream.on('end', () => {
+      digest = hash.digest('hex');
+    });
+    stream.on('close', () => {
+      if (!failed && digest !== null) {
+        resolve(digest);
+      }
+    });
   });
 }
 

@@ -19,7 +19,7 @@ describe('share HTTP server', () => {
       const srv = activeServers.pop();
       if (srv) await srv.close();
     }
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
 
   it('exposes /info, /prepare-download, /download, and returns 404 on unknown routes', async () => {

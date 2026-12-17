@@ -26,8 +26,8 @@ describe('end-to-end client <-> server file transfer', () => {
       const srv = activeServers.pop();
       if (srv) await srv.close();
     }
-    fs.rmSync(sourceDir, { recursive: true, force: true });
-    fs.rmSync(destDir, { recursive: true, force: true });
+    fs.rmSync(sourceDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    fs.rmSync(destDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   });
 
   it('fetches manifest and downloads binary and nested folder files with SHA-256 verification', async () => {
