@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { downloadFile, fetchHostManifest } from '../src/core/client.js';
+import { downloadFile, downloadFilesParallel, fetchHostManifest } from '../src/core/client.js';
 import { startShareServer, type ShareServerHandle } from '../src/core/server.js';
 
 describe('end-to-end client <-> server file transfer', () => {
@@ -25,8 +25,10 @@ describe('end-to-end client <-> server file transfer', () => {
     fs.rmSync(destDir, { recursive: true, force: true });
   });
 
-  it('fetches manifest and downloads binary and nested folder files byte-for-byte', async () => {
+  it('fetches manifest and downloads binary and nested folder files with SHA-256 verification', async () => {
     const binaryPayload = crypto.randomBytes(64 * 1024); // 64 KB random binary
+    const expectedHash = crypto.createHash('sha256').update(binaryPayload).digest('hex');
+
     fs.writeFileSync(path.join(sourceDir, 'archive.bin'), binaryPayload);
     fs.mkdirSync(path.join(sourceDir, 'docs', 'nested'), { recursive: true });
     fs.writeFileSync(path.join(sourceDir, 'docs', 'readme.txt'), 'top-level doc');
@@ -44,25 +46,138 @@ describe('end-to-end client <-> server file transfer', () => {
     expect(host.info.alias).toBe('TransferSource');
     expect(host.entries.map((e) => e.name)).toEqual(['docs/', 'archive.bin']);
 
-    // Download binary file and verify progress callback + byte equality
+    // Download binary file and verify progress callback + SHA-256 + byte equality
     const binEntry = host.entries.find((e) => e.name === 'archive.bin')!;
     let lastReceived = 0;
-    const savedBinPath = await downloadFile(host, binEntry.files[0]!, destDir, (received) => {
+    const result = await downloadFile(host, binEntry.files[0]!, destDir, (received) => {
       lastReceived = received;
     });
     expect(lastReceived).toBe(binaryPayload.length);
-    expect(fs.readFileSync(savedBinPath).equals(binaryPayload)).toBe(true);
+    expect(result.verified).toBe(true);
+    expect(result.sha256).toBe(expectedHash);
+    expect(fs.readFileSync(result.savedPath).equals(binaryPayload)).toBe(true);
 
     // Download all files in nested folder entry and verify directory reconstruction
     const docsEntry = host.entries.find((e) => e.name === 'docs/')!;
     for (const file of docsEntry.files) {
-      await downloadFile(host, file, destDir);
+      const fileRes = await downloadFile(host, file, destDir);
+      expect(fileRes.verified).toBe(true);
     }
 
     expect(fs.readFileSync(path.join(destDir, 'docs', 'readme.txt'), 'utf8')).toBe('top-level doc');
     expect(fs.readFileSync(path.join(destDir, 'docs', 'nested', 'notes.md'), 'utf8')).toBe(
       '# Deep Notes',
     );
+  });
+
+  it('streams on-the-fly gzip compression for text files and skips already-compressed formats', async () => {
+    const bigText = 'bv-transfer compressible log line\n'.repeat(500);
+    const fakeZip = crypto.randomBytes(4096);
+    fs.writeFileSync(path.join(sourceDir, 'server.log'), bigText);
+    fs.writeFileSync(path.join(sourceDir, 'bundle.zip'), fakeZip);
+
+    const server = await startShareServer({
+      targetPath: sourceDir,
+      port: 18696,
+      compress: true,
+      enableDiscovery: false,
+    });
+    activeServers.push(server);
+
+    const host = await fetchHostManifest('127.0.0.1', server.port);
+    expect(host.serverPrefersCompress).toBe(true);
+
+    const logFile = Object.values(host.files).find((f) => f.fileName === 'server.log')!;
+    const zipFile = Object.values(host.files).find((f) => f.fileName === 'bundle.zip')!;
+
+    const logRes = await downloadFile(host, logFile, destDir, { compress: true });
+    expect(logRes.compressed).toBe(true);
+    expect(logRes.verified).toBe(true);
+    expect(fs.readFileSync(logRes.savedPath, 'utf8')).toBe(bigText);
+
+    const zipRes = await downloadFile(host, zipFile, destDir, { compress: true });
+    expect(zipRes.compressed).toBe(false);
+    expect(zipRes.verified).toBe(true);
+    expect(fs.readFileSync(zipRes.savedPath).equals(fakeZip)).toBe(true);
+  });
+
+  it('auto-renames conflicting files by default and overwrites when overwrite=true', async () => {
+    fs.writeFileSync(path.join(sourceDir, 'note.txt'), 'fresh content');
+
+    const server = await startShareServer({
+      targetPath: sourceDir,
+      port: 18706,
+      enableDiscovery: false,
+    });
+    activeServers.push(server);
+
+    const host = await fetchHostManifest('127.0.0.1', server.port);
+    const file = Object.values(host.files)[0]!;
+
+    // First download saves as note.txt
+    const first = await downloadFile(host, file, destDir);
+    expect(first.renamed).toBe(false);
+    expect(path.basename(first.savedPath)).toBe('note.txt');
+
+    // Second download without overwrite auto-renames to note (1).txt
+    const second = await downloadFile(host, file, destDir, { overwrite: false });
+    expect(second.renamed).toBe(true);
+    expect(path.basename(second.savedPath)).toBe('note (1).txt');
+
+    // Third download with overwrite=true overwrites note.txt
+    const third = await downloadFile(host, file, destDir, { overwrite: true });
+    expect(third.renamed).toBe(false);
+    expect(path.basename(third.savedPath)).toBe('note.txt');
+  });
+
+  it('supports encrypted HTTPS transfers with an ephemeral self-signed TLS certificate', async () => {
+    const payload = 'encrypted LAN transfer payload';
+    fs.writeFileSync(path.join(sourceDir, 'secure.txt'), payload);
+
+    const server = await startShareServer({
+      targetPath: sourceDir,
+      port: 18716,
+      https: true,
+      enableDiscovery: false,
+    });
+    activeServers.push(server);
+    expect(server.protocol).toBe('https');
+    expect(server.info.protocol).toBe('https');
+    expect(server.info.fingerprint).toMatch(/^[0-9A-F]{64}$/);
+
+    const host = await fetchHostManifest('127.0.0.1', server.port, { protocol: 'https' });
+    expect(host.protocol).toBe('https');
+
+    const file = Object.values(host.files)[0]!;
+    const res = await downloadFile(host, file, destDir);
+    expect(res.verified).toBe(true);
+    expect(fs.readFileSync(res.savedPath, 'utf8')).toBe(payload);
+  });
+
+  it('downloads multiple files concurrently using downloadFilesParallel', async () => {
+    for (let i = 1; i <= 8; i++) {
+      fs.writeFileSync(path.join(sourceDir, `chunk-${i}.txt`), `payload-${i}`);
+    }
+
+    const server = await startShareServer({
+      targetPath: sourceDir,
+      port: 18726,
+      enableDiscovery: false,
+    });
+    activeServers.push(server);
+
+    const host = await fetchHostManifest('127.0.0.1', server.port);
+    const tasks = Object.values(host.files).map((file) => ({ host, file }));
+
+    const { succeeded, failed } = await downloadFilesParallel(tasks, destDir, {
+      concurrency: 4,
+    });
+
+    expect(failed).toHaveLength(0);
+    expect(succeeded).toHaveLength(8);
+    for (let i = 1; i <= 8; i++) {
+      expect(fs.readFileSync(path.join(destDir, `chunk-${i}.txt`), 'utf8')).toBe(`payload-${i}`);
+    }
   });
 
   it('rejects PIN-protected hosts when PIN is missing/wrong and succeeds with correct PIN', async () => {

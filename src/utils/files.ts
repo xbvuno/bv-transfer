@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import mime from 'mime-types';
@@ -169,4 +170,40 @@ export function resolveSafeDestination(baseDir: string, relativeFileName: string
   }
 
   return targetPath;
+}
+
+/**
+ * Computes the SHA-256 hex digest of a file on disk using streaming I/O.
+ */
+export async function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/**
+ * Resolves filename conflicts at the destination.
+ * - If `overwrite` is true or the file does not exist, returns `targetPath`.
+ * - Otherwise returns a non-colliding variant like `name (1).ext`, `name (2).ext`, etc.
+ */
+export function resolveConflictFreePath(targetPath: string, overwrite: boolean): string {
+  if (overwrite || !fs.existsSync(targetPath)) {
+    return targetPath;
+  }
+
+  const parsed = path.parse(targetPath);
+  let counter = 1;
+  while (counter < 10000) {
+    const candidate = path.join(parsed.dir, `${parsed.name} (${counter})${parsed.ext}`);
+    if (!fs.existsSync(candidate)) {
+      return candidate;
+    }
+    counter += 1;
+  }
+
+  throw new Error(`Too many conflicting files for "${targetPath}".`);
 }

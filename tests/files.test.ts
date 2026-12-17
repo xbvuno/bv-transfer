@@ -1,9 +1,17 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FileMetadata } from '../src/types.js';
-import { groupFilesIntoEntries, resolveSafeDestination, scanPath } from '../src/utils/files.js';
+import { shouldCompressFile } from '../src/utils/compression.js';
+import {
+  computeFileSha256,
+  groupFilesIntoEntries,
+  resolveConflictFreePath,
+  resolveSafeDestination,
+  scanPath,
+} from '../src/utils/files.js';
 
 describe('files utilities', () => {
   let tempDir: string;
@@ -111,6 +119,45 @@ describe('files utilities', () => {
       expect(() => resolveSafeDestination(tempDir, '/etc/passwd')).toThrow(/absolute/i);
       expect(() => resolveSafeDestination(tempDir, 'C:\\Windows\\win.ini')).toThrow(/absolute/i);
       expect(() => resolveSafeDestination(tempDir, '\\\\server\\share\\file.txt')).toThrow(/absolute/i);
+    });
+  });
+
+  describe('computeFileSha256', () => {
+    it('computes accurate SHA-256 digest for a file', async () => {
+      const filePath = path.join(tempDir, 'hashme.txt');
+      const content = 'integrity-check-payload';
+      fs.writeFileSync(filePath, content);
+
+      const expected = crypto.createHash('sha256').update(content).digest('hex');
+      expect(await computeFileSha256(filePath)).toBe(expected);
+    });
+  });
+
+  describe('resolveConflictFreePath', () => {
+    it('auto-renames existing files when overwrite is false, and keeps path when overwrite is true', () => {
+      const base = path.join(tempDir, 'report.txt');
+      expect(resolveConflictFreePath(base, false)).toBe(base);
+
+      fs.writeFileSync(base, 'v1');
+      const firstRename = resolveConflictFreePath(base, false);
+      expect(firstRename).toBe(path.join(tempDir, 'report (1).txt'));
+
+      fs.writeFileSync(firstRename, 'v2');
+      const secondRename = resolveConflictFreePath(base, false);
+      expect(secondRename).toBe(path.join(tempDir, 'report (2).txt'));
+
+      expect(resolveConflictFreePath(base, true)).toBe(base);
+    });
+  });
+
+  describe('shouldCompressFile', () => {
+    it('compresses eligible text/code files >= 1 KB and skips tiny or already-compressed files', () => {
+      expect(shouldCompressFile('notes.txt', 'text/plain', 4096)).toBe(true);
+      expect(shouldCompressFile('data.json', 'application/json', 2048)).toBe(true);
+      expect(shouldCompressFile('tiny.txt', 'text/plain', 256)).toBe(false);
+      expect(shouldCompressFile('movie.mp4', 'video/mp4', 10_000_000)).toBe(false);
+      expect(shouldCompressFile('archive.zip', 'application/zip', 500_000)).toBe(false);
+      expect(shouldCompressFile('photo.png', 'image/png', 100_000)).toBe(false);
     });
   });
 });

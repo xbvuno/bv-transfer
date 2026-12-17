@@ -2,6 +2,7 @@ import { Command, InvalidArgumentError } from 'commander';
 import {
   APP_NAME,
   APP_VERSION,
+  DEFAULT_CONCURRENCY,
   DEFAULT_DISCOVERY_TIMEOUT_MS,
   DEFAULT_PORT,
 } from './constants.js';
@@ -35,6 +36,17 @@ export function parseTimeoutOption(value: string): number {
   return parsed;
 }
 
+export function parseConcurrencyOption(value: string): number {
+  if (!/^\d+$/.test(value.trim())) {
+    throw new InvalidArgumentError(`Concurrency must be an integer between 1 and 16 (got "${value}").`);
+  }
+  const parsed = Number(value.trim());
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 16) {
+    throw new InvalidArgumentError(`Concurrency must be between 1 and 16 (got "${value}").`);
+  }
+  return parsed;
+}
+
 interface RawCliOptions {
   serve?: string;
   get?: string | boolean;
@@ -43,6 +55,10 @@ interface RawCliOptions {
   name?: string;
   timeout?: number;
   pin?: string;
+  compress?: boolean;
+  https?: boolean;
+  overwrite?: boolean;
+  concurrency?: number;
 }
 
 export function createProgram(
@@ -74,6 +90,14 @@ export function createProgram(
       `LAN multicast discovery timeout in milliseconds (default: ${DEFAULT_DISCOVERY_TIMEOUT_MS})`,
       parseTimeoutOption,
     )
+    .option('-c, --compress', 'Enable on-the-fly gzip streaming compression for compressible files')
+    .option('--https', 'Use encrypted HTTPS with an ephemeral self-signed TLS certificate')
+    .option('--overwrite', 'Overwrite existing files instead of auto-renaming (e.g. file (1).txt)')
+    .option(
+      '--concurrency <number>',
+      `Max parallel file downloads (default: ${DEFAULT_CONCURRENCY}, range: 1-16)`,
+      parseConcurrencyOption,
+    )
     .option('--pin <pin>', 'Optional PIN code to protect a share or authenticate a download')
     .action(async (opts: RawCliOptions) => {
       const hasServe = typeof opts.serve === 'string' && opts.serve.length > 0;
@@ -95,6 +119,8 @@ export function createProgram(
           strictPort: opts.port !== undefined,
           alias: opts.name,
           pin: opts.pin,
+          https: opts.https,
+          compress: opts.compress,
         });
         return;
       }
@@ -105,6 +131,10 @@ export function createProgram(
         from: opts.from,
         timeout: opts.timeout,
         pin: opts.pin,
+        https: opts.https,
+        compress: opts.compress,
+        overwrite: opts.overwrite,
+        concurrency: opts.concurrency,
       });
     });
 
