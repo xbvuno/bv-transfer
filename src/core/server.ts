@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { DEFAULT_PORT, MAX_PORT_ATTEMPTS, PROTOCOL_VERSION } from '../constants.js';
 import type {
   DeviceInfo,
@@ -10,22 +12,31 @@ import type {
   ScanResult,
   ServeOptions,
 } from '../types.js';
-import { scanPath } from '../utils/files.js';
+import { shouldCompressFile } from '../utils/compression.js';
+import { computeFileSha256, scanPath } from '../utils/files.js';
+import { generateSelfSignedCert } from '../utils/tls.js';
 import { MulticastResponder } from './discovery.js';
 
 export interface ShareServerHandle {
   port: number;
+  protocol: 'http' | 'https';
   sessionId: string;
   info: DeviceInfo;
   scan: ScanResult;
   close: () => Promise<void>;
 }
 
-function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+function sendJson(
+  res: http.ServerResponse,
+  statusCode: number,
+  body: unknown,
+  extraHeaders: Record<string, string> = {},
+): void {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(payload),
+    ...extraHeaders,
   });
   res.end(payload);
 }
@@ -44,7 +55,7 @@ function drainRequestBody(req: http.IncomingMessage, maxBytes = 65536): Promise<
   });
 }
 
-function listenOnPort(server: http.Server, port: number): Promise<void> {
+function listenOnPort(server: http.Server | https.Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const onError = (err: NodeJS.ErrnoException) => {
       server.removeListener('listening', onListening);
@@ -66,31 +77,41 @@ function normalizeClientIp(remoteAddress: string | undefined): string {
 }
 
 /**
- * Starts an HTTP server implementing LocalSend v2's Reverse File Transfer (Download API)
- * along with UDP Multicast discovery.
+ * Starts an HTTP/HTTPS server implementing LocalSend v2's Reverse File Transfer (Download API)
+ * with optional self-signed TLS, on-the-fly gzip streaming, SHA-256 integrity headers,
+ * and UDP Multicast discovery.
  */
 export async function startShareServer(options: ServeOptions): Promise<ShareServerHandle> {
   const scan = scanPath(options.targetPath);
-  const fingerprint = crypto.randomUUID();
+  const alias = options.alias?.trim() || os.hostname();
+  const useHttps = options.https ?? false;
+  const preferCompress = options.compress ?? false;
   const sessionId = crypto.randomUUID();
   const requestedPort = options.port ?? DEFAULT_PORT;
   const strictPort = options.strictPort ?? false;
 
+  const tlsBundle = useHttps ? await generateSelfSignedCert(alias) : null;
+  const fingerprint = tlsBundle ? tlsBundle.fingerprint : crypto.randomUUID();
+  const protocol: 'http' | 'https' = useHttps ? 'https' : 'http';
+
   const info: DeviceInfo = {
-    alias: options.alias?.trim() || os.hostname(),
+    alias,
     version: PROTOCOL_VERSION,
     deviceModel: os.platform(),
     deviceType: 'desktop',
     fingerprint,
     port: requestedPort,
-    protocol: 'http',
+    protocol,
     download: true,
   };
 
-  const server = http.createServer(async (req, res) => {
+  // Lazy SHA-256 cache per fileId so startup stays instantaneous even for large directories
+  const sha256Cache = new Map<string, string>();
+
+  const requestHandler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     try {
       const method = req.method ?? 'GET';
-      const url = new URL(req.url ?? '/', `http://localhost:${info.port}`);
+      const url = new URL(req.url ?? '/', `${protocol}://localhost:${info.port}`);
       const pathname = url.pathname;
 
       if (method === 'GET' && pathname === '/api/localsend/v2/info') {
@@ -120,7 +141,11 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           info,
           files: scan.files,
         };
-        sendJson(res, 200, payload);
+        const extraHeaders: Record<string, string> = {};
+        if (preferCompress) {
+          extraHeaders['X-BV-Compress'] = '1';
+        }
+        sendJson(res, 200, payload, extraHeaders);
         return;
       }
 
@@ -144,17 +169,42 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           return;
         }
 
+        let sha256 = sha256Cache.get(reqFileId);
+        if (!sha256) {
+          sha256 = await computeFileSha256(indexed.absolutePath);
+          sha256Cache.set(reqFileId, sha256);
+        }
+
+        const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase();
+        const clientAcceptsGzip = acceptEncoding.includes('gzip');
+        const willCompress =
+          clientAcceptsGzip &&
+          shouldCompressFile(
+            indexed.metadata.fileName,
+            indexed.metadata.fileType,
+            indexed.metadata.size,
+          );
+
         const downloadBaseName = path.basename(indexed.metadata.fileName);
         const encodedFileName = encodeURIComponent(downloadBaseName);
 
-        res.writeHead(200, {
+        const headers: http.OutgoingHttpHeaders = {
           'Content-Type': indexed.metadata.fileType || 'application/octet-stream',
-          'Content-Length': indexed.metadata.size,
           'Content-Disposition': `attachment; filename*=UTF-8''${encodedFileName}`,
-        });
+          'X-File-SHA256': sha256,
+          'X-Original-Size': String(indexed.metadata.size),
+        };
 
-        const stream = fs.createReadStream(indexed.absolutePath);
-        stream.on('error', () => {
+        if (willCompress) {
+          headers['Content-Encoding'] = 'gzip';
+        } else {
+          headers['Content-Length'] = indexed.metadata.size;
+        }
+
+        res.writeHead(200, headers);
+
+        const fileStream = fs.createReadStream(indexed.absolutePath);
+        fileStream.on('error', () => {
           if (!res.headersSent) {
             sendJson(res, 500, { message: 'Failed to read file.' });
           } else {
@@ -167,10 +217,17 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
             clientIp: normalizeClientIp(req.socket.remoteAddress),
             fileName: indexed.metadata.fileName,
             size: indexed.metadata.size,
+            compressed: willCompress,
           });
         });
 
-        stream.pipe(res);
+        if (willCompress) {
+          const gzip = zlib.createGzip({ level: zlib.constants.Z_DEFAULT_COMPRESSION });
+          gzip.on('error', () => res.destroy());
+          fileStream.pipe(gzip).pipe(res);
+        } else {
+          fileStream.pipe(res);
+        }
         return;
       }
 
@@ -180,7 +237,11 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
         sendJson(res, 500, { message: 'Internal server error.' });
       }
     }
-  });
+  };
+
+  const server: http.Server | https.Server = tlsBundle
+    ? https.createServer({ key: tlsBundle.key, cert: tlsBundle.cert }, requestHandler)
+    : http.createServer(requestHandler);
 
   // Bind TCP port (strict if explicitly requested, otherwise auto-increment for multi-session support)
   let boundPort = requestedPort;
@@ -217,7 +278,6 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
     try {
       await responder.start();
     } catch {
-      // If UDP multicast is unavailable (e.g. strict firewall), keep HTTP server running
       responder = null;
     }
   }
@@ -235,6 +295,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
 
   return {
     port: boundPort,
+    protocol,
     sessionId,
     info,
     scan,

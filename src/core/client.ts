@@ -1,49 +1,119 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
-import { Readable } from 'node:stream';
-import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
-import { HTTP_REQUEST_TIMEOUT_MS } from '../constants.js';
+import type { Readable } from 'node:stream';
+import zlib from 'node:zlib';
+import { DEFAULT_CONCURRENCY, HTTP_REQUEST_TIMEOUT_MS } from '../constants.js';
 import type { DiscoveredHost, FileMetadata, PrepareDownloadResponse } from '../types.js';
-import { groupFilesIntoEntries, resolveSafeDestination } from '../utils/files.js';
+import {
+  groupFilesIntoEntries,
+  resolveConflictFreePath,
+  resolveSafeDestination,
+} from '../utils/files.js';
 
 export interface FetchManifestOptions {
   pin?: string;
+  protocol?: 'http' | 'https';
   timeoutMs?: number;
 }
 
+export interface DownloadFileOptions {
+  compress?: boolean;
+  overwrite?: boolean;
+  verifyChecksum?: boolean;
+  onProgress?: (receivedBytes: number, totalBytes: number) => void;
+}
+
+export interface DownloadFileResult {
+  file: FileMetadata;
+  savedPath: string;
+  renamed: boolean;
+  compressed: boolean;
+  sha256: string;
+  verified: boolean;
+}
+
+function sendHttpRequest(
+  protocol: 'http' | 'https',
+  url: URL,
+  method: 'GET' | 'POST',
+  headers: Record<string, string>,
+  timeoutMs: number,
+): Promise<http.IncomingMessage> {
+  return new Promise((resolve, reject) => {
+    const requestFn = protocol === 'https' ? https.request : http.request;
+    const req = requestFn(
+      url,
+      {
+        method,
+        headers,
+        timeout: timeoutMs,
+        // LAN self-signed certificates are expected when --https is enabled (LocalSend v2 style)
+        ...(protocol === 'https' ? { rejectUnauthorized: false } : {}),
+      },
+      (res) => resolve(res),
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+function readResponseBody(res: http.IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    res.on('data', (chunk: Buffer) => chunks.push(chunk));
+    res.on('error', reject);
+    res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  });
+}
+
 /**
- * Queries a host's LocalSend v2 `prepare-download` endpoint to retrieve its metadata and file list.
+ * Queries a host's LocalSend v2 `prepare-download` endpoint over HTTP or HTTPS
+ * to retrieve its metadata and file manifest.
  */
 export async function fetchHostManifest(
   ip: string,
   port: number,
   options: FetchManifestOptions = {},
 ): Promise<DiscoveredHost> {
-  const url = new URL(`http://${ip}:${port}/api/localsend/v2/prepare-download`);
+  const protocol: 'http' | 'https' = options.protocol ?? 'http';
+  const url = new URL(`${protocol}://${ip}:${port}/api/localsend/v2/prepare-download`);
   if (options.pin) {
     url.searchParams.set('pin', options.pin);
   }
 
-  let response: Response;
+  let res: http.IncomingMessage;
   try {
-    response = await fetch(url, {
-      method: 'POST',
-      signal: AbortSignal.timeout(options.timeoutMs ?? HTTP_REQUEST_TIMEOUT_MS),
-    });
+    res = await sendHttpRequest(
+      protocol,
+      url,
+      'POST',
+      {},
+      options.timeoutMs ?? HTTP_REQUEST_TIMEOUT_MS,
+    );
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
-    throw new Error(`Could not connect to ${ip}:${port} (${reason})`);
+    throw new Error(`Could not connect to ${protocol}://${ip}:${port} (${reason})`);
   }
 
-  if (response.status === 401) {
+  const bodyText = await readResponseBody(res);
+  const statusCode = res.statusCode ?? 0;
+
+  if (statusCode === 401) {
     throw new Error(`Authentication failed for ${ip}:${port}: invalid or missing PIN.`);
   }
 
-  if (!response.ok) {
-    throw new Error(`Host ${ip}:${port} returned HTTP ${response.status} ${response.statusText}.`);
+  if (statusCode < 200 || statusCode >= 300) {
+    throw new Error(`Host ${ip}:${port} returned HTTP ${statusCode} ${res.statusMessage ?? ''}.`);
   }
 
-  const data = (await response.json()) as PrepareDownloadResponse;
+  const data = JSON.parse(bodyText) as PrepareDownloadResponse;
   if (!data || typeof data.sessionId !== 'string' || !data.files || typeof data.files !== 'object') {
     throw new Error(`Host ${ip}:${port} returned an invalid prepare-download payload.`);
   }
@@ -51,6 +121,8 @@ export async function fetchHostManifest(
   return {
     ip,
     port,
+    protocol,
+    serverPrefersCompress: res.headers['x-bv-compress'] === '1',
     info: data.info,
     sessionId: data.sessionId,
     files: data.files,
@@ -59,65 +131,157 @@ export async function fetchHostManifest(
 }
 
 /**
- * Downloads a single file from a host into `destDir`, preserving relative folder structure
- * and guarding against path traversal.
+ * Downloads a single file from a host into `destDir`, supporting:
+ * - HTTP and self-signed HTTPS
+ * - On-the-fly gzip decompression when requested (`compress: true`)
+ * - Streaming SHA-256 integrity verification (`X-File-SHA256`)
+ * - Safe path-traversal protection and filename conflict handling (`overwrite` vs auto-rename)
  */
 export async function downloadFile(
   host: DiscoveredHost,
   file: FileMetadata,
   destDir: string,
-  onProgress?: (receivedBytes: number, totalBytes: number) => void,
-): Promise<string> {
-  const destPath = resolveSafeDestination(destDir, file.fileName);
-  await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+  optionsOrProgress?:
+    | DownloadFileOptions
+    | ((receivedBytes: number, totalBytes: number) => void),
+): Promise<DownloadFileResult> {
+  const options: DownloadFileOptions =
+    typeof optionsOrProgress === 'function'
+      ? { onProgress: optionsOrProgress }
+      : (optionsOrProgress ?? {});
 
-  const url = new URL(`http://${host.ip}:${host.port}/api/localsend/v2/download`);
+  const safePath = resolveSafeDestination(destDir, file.fileName);
+  await fs.promises.mkdir(path.dirname(safePath), { recursive: true });
+
+  const destPath = resolveConflictFreePath(safePath, options.overwrite ?? false);
+  const renamed = destPath !== safePath;
+
+  const url = new URL(`${host.protocol}://${host.ip}:${host.port}/api/localsend/v2/download`);
   url.searchParams.set('sessionId', host.sessionId);
   url.searchParams.set('fileId', file.id);
 
-  let response: Response;
+  const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
+  const headers: Record<string, string> = wantCompress ? { 'Accept-Encoding': 'gzip' } : {};
+
+  let res: http.IncomingMessage;
   try {
-    response = await fetch(url, { method: 'GET' });
+    res = await sendHttpRequest(host.protocol, url, 'GET', headers, 60_000);
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(`Download failed for "${file.fileName}" from ${host.ip}:${host.port} (${reason})`);
   }
 
-  if (!response.ok) {
+  const statusCode = res.statusCode ?? 0;
+  if (statusCode < 200 || statusCode >= 300) {
+    res.resume();
     throw new Error(
-      `Failed to download "${file.fileName}" from ${host.ip}:${host.port} (HTTP ${response.status}).`,
+      `Failed to download "${file.fileName}" from ${host.ip}:${host.port} (HTTP ${statusCode}).`,
     );
   }
 
-  if (!response.body) {
-    await fs.promises.writeFile(destPath, Buffer.alloc(0));
-    onProgress?.(0, file.size);
-    return destPath;
-  }
+  const isGzip = String(res.headers['content-encoding'] ?? '').toLowerCase() === 'gzip';
+  const expectedSha256Header = res.headers['x-file-sha256'];
+  const expectedSha256 =
+    typeof expectedSha256Header === 'string' ? expectedSha256Header.toLowerCase() : undefined;
 
-  const contentLengthHeader = response.headers.get('content-length');
-  const totalBytes = contentLengthHeader ? Number(contentLengthHeader) : file.size;
+  const originalSizeHeader = res.headers['x-original-size'] ?? res.headers['content-length'];
+  const totalBytes = originalSizeHeader ? Number(originalSizeHeader) : file.size;
+
+  const hash = crypto.createHash('sha256');
+  const writeStream = fs.createWriteStream(destPath);
   let receivedBytes = 0;
 
-  const nodeReadable = Readable.fromWeb(response.body as unknown as NodeWebReadableStream);
-  const writeStream = fs.createWriteStream(destPath);
+  const sourceStream: Readable = isGzip ? res.pipe(zlib.createGunzip()) : res;
 
   try {
     await new Promise<void>((resolve, reject) => {
-      nodeReadable.on('data', (chunk: Buffer) => {
-        receivedBytes += chunk.length;
-        onProgress?.(receivedBytes, totalBytes);
-      });
-      nodeReadable.on('error', reject);
+      res.on('error', reject);
+      sourceStream.on('error', reject);
       writeStream.on('error', reject);
       writeStream.on('finish', resolve);
-      nodeReadable.pipe(writeStream);
+
+      sourceStream.on('data', (chunk: Buffer) => {
+        hash.update(chunk);
+        receivedBytes += chunk.length;
+        options.onProgress?.(receivedBytes, totalBytes);
+      });
+
+      sourceStream.pipe(writeStream);
     });
   } catch (err) {
-    // Clean up partial file on failure
     await fs.promises.rm(destPath, { force: true }).catch(() => {});
     throw err;
   }
 
-  return destPath;
+  const actualSha256 = hash.digest('hex').toLowerCase();
+  const shouldVerify = options.verifyChecksum !== false && expectedSha256 !== undefined;
+
+  if (shouldVerify && actualSha256 !== expectedSha256) {
+    await fs.promises.rm(destPath, { force: true }).catch(() => {});
+    throw new Error(
+      `SHA-256 checksum mismatch for "${file.fileName}" (expected ${expectedSha256}, got ${actualSha256}).`,
+    );
+  }
+
+  return {
+    file,
+    savedPath: destPath,
+    renamed,
+    compressed: isGzip,
+    sha256: actualSha256,
+    verified: shouldVerify,
+  };
+}
+
+export interface ParallelDownloadTask {
+  host: DiscoveredHost;
+  file: FileMetadata;
+}
+
+export interface ParallelDownloadOptions extends DownloadFileOptions {
+  concurrency?: number;
+  onFileComplete?: (result: DownloadFileResult) => void;
+  onFileError?: (task: ParallelDownloadTask, error: Error) => void;
+}
+
+/**
+ * Downloads multiple files concurrently using a bounded worker pool.
+ */
+export async function downloadFilesParallel(
+  tasks: ParallelDownloadTask[],
+  destDir: string,
+  options: ParallelDownloadOptions = {},
+): Promise<{ succeeded: DownloadFileResult[]; failed: Array<{ task: ParallelDownloadTask; error: Error }> }> {
+  const concurrency = Math.max(1, Math.min(options.concurrency ?? DEFAULT_CONCURRENCY, tasks.length || 1));
+  const succeeded: DownloadFileResult[] = [];
+  const failed: Array<{ task: ParallelDownloadTask; error: Error }> = [];
+
+  let nextIndex = 0;
+
+  const worker = async () => {
+    while (nextIndex < tasks.length) {
+      const current = tasks[nextIndex];
+      nextIndex += 1;
+      if (!current) break;
+
+      try {
+        const result = await downloadFile(current.host, current.file, destDir, {
+          compress: options.compress,
+          overwrite: options.overwrite,
+          verifyChecksum: options.verifyChecksum,
+          onProgress: options.onProgress,
+        });
+        succeeded.push(result);
+        options.onFileComplete?.(result);
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        failed.push({ task: current, error });
+        options.onFileError?.(current, error);
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  return { succeeded, failed };
 }

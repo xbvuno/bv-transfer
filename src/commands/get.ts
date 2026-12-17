@@ -2,8 +2,12 @@ import path from 'node:path';
 import { checkbox, Separator } from '@inquirer/prompts';
 import chalk from 'chalk';
 import ora from 'ora';
-import { DEFAULT_DISCOVERY_TIMEOUT_MS, DEFAULT_PORT } from '../constants.js';
-import { downloadFile, fetchHostManifest } from '../core/client.js';
+import {
+  DEFAULT_CONCURRENCY,
+  DEFAULT_DISCOVERY_TIMEOUT_MS,
+  DEFAULT_PORT,
+} from '../constants.js';
+import { downloadFilesParallel, fetchHostManifest } from '../core/client.js';
 import { discoverHosts } from '../core/discovery.js';
 import type { DiscoveredHost, SelectableEntry } from '../types.js';
 import { formatBytes, parseHostAddress } from '../utils/network.js';
@@ -13,6 +17,10 @@ export interface RunGetCommandOptions {
   from?: string;
   timeout?: number;
   pin?: string;
+  https?: boolean;
+  compress?: boolean;
+  overwrite?: boolean;
+  concurrency?: number;
 }
 
 interface SelectedTarget {
@@ -25,6 +33,10 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
   const hosts: DiscoveredHost[] = [];
 
   if (options.from) {
+    const inferredHttps =
+      Boolean(options.https) || options.from.trim().toLowerCase().startsWith('https://');
+    const protocol: 'http' | 'https' = inferredHttps ? 'https' : 'http';
+
     let parsed: { host: string; port: number };
     try {
       parsed = parseHostAddress(options.from, DEFAULT_PORT);
@@ -34,11 +46,16 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       return;
     }
 
-    const spinner = ora(`Connecting to ${parsed.host}:${parsed.port}...`).start();
+    const spinner = ora(`Connecting to ${protocol}://${parsed.host}:${parsed.port}...`).start();
     try {
-      const host = await fetchHostManifest(parsed.host, parsed.port, { pin: options.pin });
+      const host = await fetchHostManifest(parsed.host, parsed.port, {
+        pin: options.pin,
+        protocol,
+      });
       hosts.push(host);
-      spinner.succeed(`Connected to ${chalk.cyan(`${host.ip}:${host.port}`)} (${host.info.alias})`);
+      spinner.succeed(
+        `Connected to ${chalk.cyan(`${host.protocol}://${host.ip}:${host.port}`)} (${host.info.alias})`,
+      );
     } catch (err) {
       spinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
       process.exitCode = 1;
@@ -63,7 +80,12 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       spinner.text = `Found ${peers.length} host(s). Fetching available files...`;
 
       const settled = await Promise.allSettled(
-        peers.map((peer) => fetchHostManifest(peer.ip, peer.port, { pin: options.pin })),
+        peers.map((peer) =>
+          fetchHostManifest(peer.ip, peer.port, {
+            pin: options.pin,
+            protocol: peer.info.protocol,
+          }),
+        ),
       );
 
       for (const result of settled) {
@@ -98,7 +120,8 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
 
   const choices: Array<Separator | { name: string; value: SelectedTarget }> = [];
   for (const host of hosts) {
-    const header = `${chalk.cyan.bold(`${host.ip}:${host.port}`)} ${chalk.dim(`(${host.info.alias})`)}:`;
+    const tlsBadge = host.protocol === 'https' ? chalk.green(' [HTTPS]') : '';
+    const header = `${chalk.cyan.bold(`${host.ip}:${host.port}`)} ${chalk.dim(`(${host.info.alias})`)}${tlsBadge}:`;
     choices.push(new Separator(header));
 
     if (host.entries.length === 0) {
@@ -138,40 +161,67 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
     throw err;
   }
 
-  const filesToDownload = selected.flatMap(({ host, entry }) =>
+  const tasks = selected.flatMap(({ host, entry }) =>
     entry.files.map((file) => ({ host, file })),
   );
 
+  const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
   console.log();
-  let downloadedFiles = 0;
-  let downloadedBytes = 0;
+  const dlSpinner = ora(
+    `Downloading ${tasks.length} file(s) (concurrency: ${Math.min(concurrency, tasks.length)})...`,
+  ).start();
 
-  for (const { host, file } of filesToDownload) {
-    const dlSpinner = ora(
-      `Downloading ${chalk.bold(file.fileName)} ${chalk.dim(`from ${host.ip}:${host.port}`)}...`,
-    ).start();
+  let completedCount = 0;
 
-    try {
-      await downloadFile(host, file, destDir, (received, total) => {
-        const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 100;
-        dlSpinner.text = `Downloading ${chalk.bold(file.fileName)} ${chalk.cyan(`${pct}%`)} ${chalk.dim(`(${formatBytes(received)} / ${formatBytes(total)})`)}`;
+  const { succeeded, failed } = await downloadFilesParallel(tasks, destDir, {
+    concurrency,
+    compress: options.compress,
+    overwrite: options.overwrite,
+    onFileComplete: (result) => {
+      completedCount += 1;
+      const tags: string[] = [];
+      if (result.verified) tags.push(chalk.green('sha256 ✓'));
+      if (result.compressed) tags.push(chalk.magenta('gzip'));
+      if (result.renamed) {
+        tags.push(chalk.yellow(`saved as ${path.basename(result.savedPath)}`));
+      }
+      const suffix = tags.length > 0 ? ` ${chalk.dim(`[${tags.join(', ')}]`)}` : '';
+      dlSpinner.stopAndPersist({
+        symbol: chalk.green('✔'),
+        text: `Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
       });
-
-      downloadedFiles += 1;
-      downloadedBytes += file.size;
-      dlSpinner.succeed(
-        `Downloaded ${chalk.green(file.fileName)} ${chalk.dim(`(${formatBytes(file.size)})`)}`,
-      );
-    } catch (err) {
-      dlSpinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
+      if (completedCount < tasks.length) {
+        dlSpinner.start(`Downloading ${completedCount}/${tasks.length} file(s)...`);
+      }
+    },
+    onFileError: (task, error) => {
+      completedCount += 1;
+      dlSpinner.stopAndPersist({
+        symbol: chalk.red('✖'),
+        text: chalk.red(`${task.file.fileName}: ${error.message}`),
+      });
       process.exitCode = 1;
-    }
-  }
+      if (completedCount < tasks.length) {
+        dlSpinner.start(`Downloading ${completedCount}/${tasks.length} file(s)...`);
+      }
+    },
+  });
 
+  dlSpinner.stop();
+
+  const totalBytes = succeeded.reduce((sum, item) => sum + item.file.size, 0);
   console.log();
-  console.log(
-    chalk.green.bold(
-      `Done! Downloaded ${downloadedFiles}/${filesToDownload.length} file(s) (${formatBytes(downloadedBytes)}) into ${destDir}`,
-    ),
-  );
+  if (failed.length === 0) {
+    console.log(
+      chalk.green.bold(
+        `Done! Downloaded ${succeeded.length}/${tasks.length} file(s) (${formatBytes(totalBytes)}) into ${destDir}`,
+      ),
+    );
+  } else {
+    console.log(
+      chalk.yellow.bold(
+        `Finished with ${failed.length} error(s): downloaded ${succeeded.length}/${tasks.length} file(s) (${formatBytes(totalBytes)}) into ${destDir}`,
+      ),
+    );
+  }
 }

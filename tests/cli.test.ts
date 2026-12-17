@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createProgram, parsePortOption, parseTimeoutOption } from '../src/program.js';
+import {
+  createProgram,
+  parseConcurrencyOption,
+  parsePortOption,
+  parseTimeoutOption,
+} from '../src/program.js';
 
 describe('CLI argument parsing', () => {
   it('parses --serve (-s) with optional --port (-p), --name (-n), and --pin', async () => {
@@ -104,7 +109,55 @@ describe('CLI argument parsing', () => {
     ).rejects.toThrow();
   });
 
-  it('validates port and timeout parsers', () => {
+  it('parses -c/--compress, --https, --overwrite, and --concurrency flags', async () => {
+    const onServe = vi.fn();
+    const onGet = vi.fn();
+    const program = createProgram({ onServe, onGet });
+    program.exitOverride();
+
+    await program.parseAsync([
+      'node',
+      'bv-transfer',
+      '-s',
+      './dir',
+      '-c',
+      '--https',
+    ]);
+
+    expect(onServe).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetPath: './dir',
+        compress: true,
+        https: true,
+      }),
+    );
+
+    const programGet = createProgram({ onServe, onGet });
+    programGet.exitOverride();
+    await programGet.parseAsync([
+      'node',
+      'bv-transfer',
+      '-g',
+      './out',
+      '-c',
+      '--https',
+      '--overwrite',
+      '--concurrency',
+      '8',
+    ]);
+
+    expect(onGet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        destination: './out',
+        compress: true,
+        https: true,
+        overwrite: true,
+        concurrency: 8,
+      }),
+    );
+  });
+
+  it('validates port, timeout, and concurrency parsers', () => {
     expect(parsePortOption('6686')).toBe(6686);
     expect(() => parsePortOption('abc')).toThrow();
     expect(() => parsePortOption('0')).toThrow();
@@ -113,5 +166,10 @@ describe('CLI argument parsing', () => {
     expect(parseTimeoutOption('1500')).toBe(1500);
     expect(() => parseTimeoutOption('50')).toThrow();
     expect(() => parseTimeoutOption('abc')).toThrow();
+
+    expect(parseConcurrencyOption('4')).toBe(4);
+    expect(() => parseConcurrencyOption('0')).toThrow();
+    expect(() => parseConcurrencyOption('32')).toThrow();
+    expect(() => parseConcurrencyOption('abc')).toThrow();
   });
 });

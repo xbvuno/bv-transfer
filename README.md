@@ -22,6 +22,11 @@ Share any file or folder over your local Wi-Fi/Ethernet network directly from th
 - **Multi-Session Ready** — Run multiple `bv-transfer -s` terminals on the same machine simultaneously; ports auto-increment (`6686`, `6687`, …) while sharing UDP discovery.
 - **Dynamic Interactive Selector** — Browse all discovered hosts grouped by `ip:port` using arrow keys, toggle multiple files/folders with `Space`, and press `Enter` to download.
 - **Direct Host Mode** — Target a specific IP with `-f 192.168.1.10` (port is optional and defaults to `6686`).
+- **Parallel Folder Downloads** — Downloads multiple files concurrently (default: 4 workers, configurable via `--concurrency`) for fast multi-file transfers.
+- **On-the-Fly Gzip Compression (`-c`)** — Streams gzip compression via `node:zlib` for text/code/compressible files (automatically skipping already-compressed media & archives).
+- **SHA-256 Integrity Verification** — Every downloaded file is verified in streaming against the server's `X-File-SHA256` checksum.
+- **Safe Conflict Handling** — Automatically renames colliding files (`file (1).txt`) unless `--overwrite` is explicitly passed.
+- **Optional HTTPS (`--https`)** — Generates an ephemeral self-signed TLS certificate in memory (LocalSend v2 style) for encrypted transfers on untrusted Wi-Fi networks.
 - **Safe & Optional PIN Auth** — Built-in path-traversal protection and optional `--pin` authentication.
 
 ## Installation
@@ -110,6 +115,10 @@ bv-transfer -g ./downloads -f 192.168.1.10 --pin 1234
 | `-p` | `--port` | `<number>` | `6686` | Serve | Strict TCP port to bind (omitting enables `6686+` auto-increment) |
 | `-n` | `--name` | `<alias>` | OS hostname | Serve | Custom display name shown to peers |
 | `-t` | `--timeout` | `<ms>` | `1500` | Get | LAN multicast discovery timeout in milliseconds |
+| `-c` | `--compress` | — | `false` | Serve / Get | Enable on-the-fly gzip streaming compression for compressible files |
+| — | `--https` | — | `false` | Serve / Get | Use encrypted HTTPS with an ephemeral self-signed TLS certificate |
+| — | `--overwrite` | — | `false` | Get | Overwrite existing files instead of auto-renaming (`file (1).ext`) |
+| — | `--concurrency` | `<number>` | `4` | Get | Max parallel file downloads (range `1–16`) |
 | — | `--pin` | `<pin>` | — | Serve / Get | Optional PIN to protect a share or authenticate a download |
 | `-v` | `--version` | — | — | Global | Print CLI version |
 | `-h` | `--help` | — | — | Global | Display help and usage information |

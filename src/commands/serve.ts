@@ -11,6 +11,8 @@ export interface RunServeCommandOptions {
   strictPort?: boolean;
   alias?: string;
   pin?: string;
+  https?: boolean;
+  compress?: boolean;
 }
 
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
@@ -23,10 +25,13 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       strictPort: options.strictPort,
       alias: options.alias,
       pin: options.pin,
+      https: options.https,
+      compress: options.compress,
       onDownload: (event) => {
         const time = new Date().toLocaleTimeString();
+        const gzipBadge = event.compressed ? chalk.magenta(' [gzip]') : '';
         console.log(
-          `${chalk.dim(`[${time}]`)} ${chalk.green('↓')} ${chalk.cyan(event.clientIp)} downloaded ${chalk.bold(event.fileName)} ${chalk.dim(`(${formatBytes(event.size)})`)}`,
+          `${chalk.dim(`[${time}]`)} ${chalk.green('↓')} ${chalk.cyan(event.clientIp)} downloaded ${chalk.bold(event.fileName)} ${chalk.dim(`(${formatBytes(event.size)})`)}${gzipBadge}`,
         );
       },
     });
@@ -36,14 +41,17 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     const addresses = getLocalIPv4Addresses();
     const primaryIp = addresses[0] ?? '127.0.0.1';
     const entries = groupFilesIntoEntries(handle.scan.files);
+    const scheme = handle.protocol;
 
     console.log();
     console.log(chalk.bold('  Address(es):'));
     if (addresses.length === 0) {
-      console.log(`    ${chalk.cyan.bold(`127.0.0.1:${handle.port}`)} ${chalk.dim('(loopback only)')}`);
+      console.log(
+        `    ${chalk.cyan.bold(`${scheme}://127.0.0.1:${handle.port}`)} ${chalk.dim('(loopback only)')}`,
+      );
     } else {
       for (const ip of addresses) {
-        console.log(`    ${chalk.cyan.bold(`${ip}:${handle.port}`)}`);
+        console.log(`    ${chalk.cyan.bold(`${scheme}://${ip}:${handle.port}`)}`);
       }
     }
 
@@ -53,6 +61,14 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     console.log(
       `  ${chalk.bold('Contents:')}    ${handle.scan.fileCount} file(s), ${formatBytes(handle.scan.totalSize)}`,
     );
+    if (handle.protocol === 'https') {
+      console.log(
+        `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}…`)}`,
+      );
+    }
+    if (options.compress) {
+      console.log(`  ${chalk.bold('Compression:')} ${chalk.magenta('gzip enabled (streaming)')}`);
+    }
     if (options.pin) {
       console.log(`  ${chalk.bold('PIN:')}         ${chalk.yellow(options.pin)}`);
     }
@@ -75,10 +91,11 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
 
     const fromTarget =
       handle.port === DEFAULT_PORT ? primaryIp : `${primaryIp}:${handle.port}`;
+    const httpsFlag = handle.protocol === 'https' ? ' --https' : '';
     console.log();
     console.log(
       chalk.dim(
-        `  Receive on another device: bv-transfer -g   or   bv-transfer -g -f ${fromTarget}`,
+        `  Receive on another device: bv-transfer -g   or   bv-transfer -g -f ${fromTarget}${httpsFlag}`,
       ),
     );
     console.log(chalk.dim('  Press Ctrl+C to stop serving.\n'));
