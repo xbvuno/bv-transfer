@@ -205,9 +205,56 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           }
         });
 
+        const clientIp = normalizeClientIp(req.socket.remoteAddress);
+        const transferId = crypto.randomUUID();
+        const totalBytes = scan.totalSize;
+        let sentBytes = 0;
+        let lastProgressTime = 0;
+
+        options.onDownloadProgress?.({
+          transferId,
+          clientIp,
+          fileName: `${scan.rootName}/ (tar)`,
+          sentBytes: 0,
+          totalBytes,
+          percent: 0,
+          compressed: willCompress,
+          done: false,
+        });
+
+        nodeTarStream.on('data', (chunk: Buffer) => {
+          sentBytes += chunk.length;
+          const now = Date.now();
+          if (now - lastProgressTime >= 120) {
+            lastProgressTime = now;
+            const percent =
+              totalBytes > 0 ? Math.min(99, Math.round((sentBytes / totalBytes) * 100)) : 0;
+            options.onDownloadProgress?.({
+              transferId,
+              clientIp,
+              fileName: `${scan.rootName}/ (tar)`,
+              sentBytes,
+              totalBytes,
+              percent,
+              compressed: willCompress,
+              done: false,
+            });
+          }
+        });
+
         res.on('finish', () => {
+          options.onDownloadProgress?.({
+            transferId,
+            clientIp,
+            fileName: `${scan.rootName}/ (tar)`,
+            sentBytes: totalBytes,
+            totalBytes,
+            percent: 100,
+            compressed: willCompress,
+            done: true,
+          });
           options.onDownload?.({
-            clientIp: normalizeClientIp(req.socket.remoteAddress),
+            clientIp,
             fileName: `${scan.rootName}/ (tar)`,
             size: scan.totalSize,
             compressed: willCompress,
@@ -218,7 +265,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
         return;
       }
 
-      if (method === 'GET' && pathname === '/api/localsend/v2/download') {
+      if ((method === 'GET' || method === 'HEAD') && pathname === '/api/localsend/v2/download') {
         const reqSessionId = url.searchParams.get('sessionId');
         const reqFileId = url.searchParams.get('fileId');
 
@@ -244,6 +291,22 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           sha256Cache.set(reqFileId, sha256);
         }
 
+        const downloadBaseName = path.basename(indexed.metadata.fileName);
+        const encodedFileName = encodeURIComponent(downloadBaseName);
+
+        // HEAD returns metadata + X-File-SHA256 without transferring file bytes
+        if (method === 'HEAD') {
+          res.writeHead(200, {
+            'Content-Type': indexed.metadata.fileType || 'application/octet-stream',
+            'Content-Length': indexed.metadata.size,
+            'Content-Disposition': `attachment; filename*=UTF-8''${encodedFileName}`,
+            'X-File-SHA256': sha256,
+            'X-Original-Size': String(indexed.metadata.size),
+          });
+          res.end();
+          return;
+        }
+
         const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase();
         const clientAcceptsGzip = acceptEncoding.includes('gzip');
         const willCompress =
@@ -253,9 +316,6 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
             indexed.metadata.fileType,
             indexed.metadata.size,
           );
-
-        const downloadBaseName = path.basename(indexed.metadata.fileName);
-        const encodedFileName = encodeURIComponent(downloadBaseName);
 
         const headers: http.OutgoingHttpHeaders = {
           'Content-Type': indexed.metadata.fileType || 'application/octet-stream',
@@ -272,7 +332,43 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
 
         res.writeHead(200, headers);
 
+        const clientIp = normalizeClientIp(req.socket.remoteAddress);
+        const transferId = crypto.randomUUID();
+        const totalBytes = indexed.metadata.size;
+        let sentBytes = 0;
+        let lastProgressTime = 0;
+
+        options.onDownloadProgress?.({
+          transferId,
+          clientIp,
+          fileName: indexed.metadata.fileName,
+          sentBytes: 0,
+          totalBytes,
+          percent: 0,
+          compressed: willCompress,
+          done: false,
+        });
+
         const fileStream = fs.createReadStream(indexed.absolutePath);
+        fileStream.on('data', (chunk: Buffer | string) => {
+          sentBytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+          const now = Date.now();
+          if (now - lastProgressTime >= 120) {
+            lastProgressTime = now;
+            const percent =
+              totalBytes > 0 ? Math.min(99, Math.round((sentBytes / totalBytes) * 100)) : 100;
+            options.onDownloadProgress?.({
+              transferId,
+              clientIp,
+              fileName: indexed.metadata.fileName,
+              sentBytes,
+              totalBytes,
+              percent,
+              compressed: willCompress,
+              done: false,
+            });
+          }
+        });
         fileStream.on('error', () => {
           if (!res.headersSent) {
             sendJson(res, 500, { message: 'Failed to read file.' });
@@ -282,8 +378,18 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
         });
 
         res.on('finish', () => {
+          options.onDownloadProgress?.({
+            transferId,
+            clientIp,
+            fileName: indexed.metadata.fileName,
+            sentBytes: totalBytes,
+            totalBytes,
+            percent: 100,
+            compressed: willCompress,
+            done: true,
+          });
           options.onDownload?.({
-            clientIp: normalizeClientIp(req.socket.remoteAddress),
+            clientIp,
             fileName: indexed.metadata.fileName,
             size: indexed.metadata.size,
             compressed: willCompress,

@@ -109,34 +109,54 @@ describe('end-to-end client <-> server file transfer', () => {
     expect(fs.readFileSync(zipRes.savedPath).equals(fakeZip)).toBe(true);
   });
 
-  it('skips existing files by default and overwrites when overwrite=true', async () => {
-    fs.writeFileSync(path.join(sourceDir, 'note.txt'), 'fresh content');
+  it('skips only when size and SHA-256 match, re-downloads truncated or modified files, and uses atomic .bvpart', async () => {
+    const remoteContent = 'fresh content!';
+    fs.writeFileSync(path.join(sourceDir, 'note.txt'), remoteContent);
 
+    const progressEvents: Array<{ percent: number; done: boolean; fileName: string }> = [];
     const server = await startShareServer({
       targetPath: sourceDir,
       port: 18706,
       enableDiscovery: false,
+      onDownloadProgress: (ev) => {
+        progressEvents.push({ percent: ev.percent, done: ev.done, fileName: ev.fileName });
+      },
     });
     activeServers.push(server);
 
     const host = await fetchHostManifest('127.0.0.1', server.port);
     const file = Object.values(host.files)[0]!;
 
-    // First download saves note.txt
+    // 1. First download saves note.txt and leaves no .bvpart behind
     const first = await downloadFile(host, file, destDir);
     expect(first.skipped).toBe(false);
-    expect(fs.readFileSync(first.savedPath, 'utf8')).toBe('fresh content');
+    expect(first.verified).toBe(true);
+    expect(fs.readFileSync(first.savedPath, 'utf8')).toBe(remoteContent);
+    expect(fs.existsSync(`${first.savedPath}.bvpart`)).toBe(false);
+    expect(progressEvents.some((e) => e.done && e.percent === 100)).toBe(true);
 
-    // Modify local file, then re-download without overwrite -> should skip and keep local content
-    fs.writeFileSync(first.savedPath, 'local modified content');
-    const second = await downloadFile(host, file, destDir, { overwrite: false });
-    expect(second.skipped).toBe(true);
-    expect(fs.readFileSync(first.savedPath, 'utf8')).toBe('local modified content');
+    // 2. Identical file on disk (same size + same SHA-256) -> skipped!
+    const identicalSkip = await downloadFile(host, file, destDir, { overwrite: false });
+    expect(identicalSkip.skipped).toBe(true);
+    expect(identicalSkip.verified).toBe(true);
 
-    // Re-download with overwrite=true -> should replace local content
-    const third = await downloadFile(host, file, destDir, { overwrite: true });
-    expect(third.skipped).toBe(false);
-    expect(fs.readFileSync(third.savedPath, 'utf8')).toBe('fresh content');
+    // 3. Truncated / smaller local file -> re-downloaded automatically!
+    fs.writeFileSync(first.savedPath, 'fresh');
+    const afterTruncated = await downloadFile(host, file, destDir, { overwrite: false });
+    expect(afterTruncated.skipped).toBe(false);
+    expect(fs.readFileSync(afterTruncated.savedPath, 'utf8')).toBe(remoteContent);
+
+    // 4. Same-size but DIFFERENT content (SHA-256 mismatch) -> re-downloaded automatically!
+    fs.writeFileSync(first.savedPath, 'XXXXX content!');
+    expect(fs.statSync(first.savedPath).size).toBe(Buffer.byteLength(remoteContent));
+    const afterCorrupted = await downloadFile(host, file, destDir, { overwrite: false });
+    expect(afterCorrupted.skipped).toBe(false);
+    expect(fs.readFileSync(afterCorrupted.savedPath, 'utf8')).toBe(remoteContent);
+
+    // 5. Explicit overwrite=true forces re-download even when identical
+    const forced = await downloadFile(host, file, destDir, { overwrite: true });
+    expect(forced.skipped).toBe(false);
+    expect(fs.readFileSync(forced.savedPath, 'utf8')).toBe(remoteContent);
   });
 
   it('streams folders via tar / tar.gz and respects skip-existing vs overwrite', async () => {

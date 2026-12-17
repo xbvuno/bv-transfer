@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { DEFAULT_PORT } from '../constants.js';
 import { startShareServer } from '../core/server.js';
+import type { DownloadProgressEvent } from '../types.js';
 import { groupFilesIntoEntries } from '../utils/files.js';
 import { formatBytes, getLocalIPv4Addresses } from '../utils/network.js';
 
@@ -19,6 +20,23 @@ export interface RunServeCommandOptions {
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
   const spinner = ora('Scanning path and starting share server...').start();
 
+  const activeTransfers = new Map<string, DownloadProgressEvent>();
+  const isTty = Boolean(process.stdout.isTTY);
+
+  const renderActiveLine = () => {
+    if (!isTty) return;
+    if (activeTransfers.size === 0) {
+      process.stdout.write('\r\x1b[2K');
+      return;
+    }
+    const entries = Array.from(activeTransfers.values());
+    const primary = entries[entries.length - 1]!;
+    const extra = entries.length > 1 ? chalk.dim(` (+${entries.length - 1} active)`) : '';
+    const gzipBadge = primary.compressed ? chalk.magenta(' [gzip]') : '';
+    const line = `${chalk.cyan('↑')} ${chalk.cyan(primary.clientIp)} ← ${chalk.bold(primary.fileName)} ${chalk.yellow.bold(`${primary.percent}%`)} ${chalk.dim(`(${formatBytes(primary.sentBytes)} / ${formatBytes(primary.totalBytes)})`)}${gzipBadge}${extra}`;
+    process.stdout.write(`\r\x1b[2K${line}`);
+  };
+
   try {
     const handle = await startShareServer({
       targetPath: options.targetPath,
@@ -29,12 +47,22 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       https: options.https,
       compress: options.compress,
       tar: options.tar,
-      onDownload: (event) => {
-        const time = new Date().toLocaleTimeString();
-        const gzipBadge = event.compressed ? chalk.magenta(' [gzip]') : '';
-        console.log(
-          `${chalk.dim(`[${time}]`)} ${chalk.green('↓')} ${chalk.cyan(event.clientIp)} downloaded ${chalk.bold(event.fileName)} ${chalk.dim(`(${formatBytes(event.size)})`)}${gzipBadge}`,
-        );
+      onDownloadProgress: (event) => {
+        if (event.done) {
+          activeTransfers.delete(event.transferId);
+          if (isTty) {
+            process.stdout.write('\r\x1b[2K');
+          }
+          const time = new Date().toLocaleTimeString();
+          const gzipBadge = event.compressed ? chalk.magenta(' [gzip]') : '';
+          console.log(
+            `${chalk.green('✔')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} ← ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${gzipBadge}`,
+          );
+          renderActiveLine();
+        } else {
+          activeTransfers.set(event.transferId, event);
+          renderActiveLine();
+        }
       },
     });
 

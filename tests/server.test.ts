@@ -51,6 +51,15 @@ describe('share HTTP server', () => {
     const fileEntry = Object.values(prep.files)[0];
     expect(fileEntry?.fileName).toBe(`${path.basename(tempDir)}/sample.txt`);
 
+    // HEAD /api/localsend/v2/download returns X-File-SHA256 with empty body
+    const headRes = await fetch(
+      `${baseUrl}/api/localsend/v2/download?sessionId=${prep.sessionId}&fileId=${fileEntry!.id}`,
+      { method: 'HEAD' },
+    );
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get('x-file-sha256')).toMatch(/^[0-9a-f]{64}$/);
+    expect(await headRes.text()).toBe('');
+
     // GET /api/localsend/v2/download (valid)
     const dlRes = await fetch(
       `${baseUrl}/api/localsend/v2/download?sessionId=${prep.sessionId}&fileId=${fileEntry!.id}`,
