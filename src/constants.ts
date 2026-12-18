@@ -1,5 +1,7 @@
+import os from 'node:os';
+
 export const APP_NAME = 'bv-transfer';
-export const APP_VERSION = '1.3.0';
+export const APP_VERSION = '1.4.0';
 
 /**
  * Default TCP (HTTP) and UDP (Multicast) port.
@@ -14,6 +16,15 @@ export const MULTICAST_GROUP = '224.0.0.167';
 
 export const PROTOCOL_VERSION = '2.0';
 export const DEFAULT_DISCOVERY_TIMEOUT_MS = 1500;
-export const DEFAULT_CONCURRENCY = 4;
+
+/**
+ * Default parallel download concurrency: matches available hardware CPU threads.
+ */
+export const DEFAULT_CONCURRENCY = Math.max(
+  1,
+  typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length,
+);
+
+export const MAX_CONCURRENCY = Math.max(128, DEFAULT_CONCURRENCY);
 export const MAX_PORT_ATTEMPTS = 50;
 export const HTTP_REQUEST_TIMEOUT_MS = 5000;

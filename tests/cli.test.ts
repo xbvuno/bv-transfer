@@ -1,4 +1,6 @@
+import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_CONCURRENCY, MAX_CONCURRENCY } from '../src/constants.js';
 import {
   createProgram,
   parseConcurrencyOption,
@@ -171,9 +173,11 @@ describe('CLI argument parsing', () => {
     expect(() => parseTimeoutOption('50')).toThrow();
     expect(() => parseTimeoutOption('abc')).toThrow();
 
+    expect(DEFAULT_CONCURRENCY).toBe(Math.max(1, os.availableParallelism()));
     expect(parseConcurrencyOption('4')).toBe(4);
+    expect(parseConcurrencyOption('32')).toBe(32);
     expect(() => parseConcurrencyOption('0')).toThrow();
-    expect(() => parseConcurrencyOption('32')).toThrow();
+    expect(() => parseConcurrencyOption(String(MAX_CONCURRENCY + 1))).toThrow();
     expect(() => parseConcurrencyOption('abc')).toThrow();
   });
 });

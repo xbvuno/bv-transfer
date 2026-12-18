@@ -5,6 +5,7 @@ import {
   DEFAULT_CONCURRENCY,
   DEFAULT_DISCOVERY_TIMEOUT_MS,
   DEFAULT_PORT,
+  MAX_CONCURRENCY,
 } from './constants.js';
 import { runGetCommand, type RunGetCommandOptions } from './commands/get.js';
 import { runServeCommand, type RunServeCommandOptions } from './commands/serve.js';
@@ -38,11 +39,15 @@ export function parseTimeoutOption(value: string): number {
 
 export function parseConcurrencyOption(value: string): number {
   if (!/^\d+$/.test(value.trim())) {
-    throw new InvalidArgumentError(`Concurrency must be an integer between 1 and 16 (got "${value}").`);
+    throw new InvalidArgumentError(
+      `Concurrency must be an integer between 1 and ${MAX_CONCURRENCY} (got "${value}").`,
+    );
   }
   const parsed = Number(value.trim());
-  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 16) {
-    throw new InvalidArgumentError(`Concurrency must be between 1 and 16 (got "${value}").`);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_CONCURRENCY) {
+    throw new InvalidArgumentError(
+      `Concurrency must be between 1 and ${MAX_CONCURRENCY} (got "${value}").`,
+    );
   }
   return parsed;
 }
@@ -97,7 +102,7 @@ export function createProgram(
     .option('-o, --overwrite', 'Overwrite existing files instead of skipping them')
     .option(
       '--concurrency <number>',
-      `Max parallel file downloads (default: ${DEFAULT_CONCURRENCY}, range: 1-16)`,
+      `Max parallel file downloads (default: ${DEFAULT_CONCURRENCY} CPU threads, range: 1-${MAX_CONCURRENCY})`,
       parseConcurrencyOption,
     )
     .option('--pin <pin>', 'Optional PIN code to protect a share or authenticate a download')

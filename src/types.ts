@@ -31,6 +31,7 @@ export interface ScanResult {
   isDirectory: boolean;
   files: Record<string, FileMetadata>;
   fileMap: Map<string, IndexedFile>;
+  emptyDirs: string[];
   totalSize: number;
   fileCount: number;
 }
@@ -39,6 +40,16 @@ export interface PrepareDownloadResponse {
   sessionId: string;
   info: DeviceInfo;
   files: Record<string, FileMetadata>;
+  emptyDirs?: string[];
+}
+
+export interface FolderDigestResponse {
+  folderName: string;
+  digest: string;
+  fileCount: number;
+  emptyDirCount: number;
+  hashes: Record<string, string>;
+  emptyDirs: string[];
 }
 
 export interface SelectableEntry {
@@ -48,6 +59,7 @@ export interface SelectableEntry {
   totalSize: number;
   fileCount: number;
   files: FileMetadata[];
+  emptyDirs: string[];
 }
 
 export interface DiscoveredPeer {
@@ -65,6 +77,7 @@ export interface DiscoveredHost {
   info: DeviceInfo;
   sessionId: string;
   files: Record<string, FileMetadata>;
+  emptyDirs: string[];
   entries: SelectableEntry[];
 }
 

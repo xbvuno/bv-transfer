@@ -83,6 +83,42 @@ describe('share HTTP server', () => {
 
     const notFoundRes = await fetch(`${baseUrl}/api/localsend/v2/does-not-exist`);
     expect(notFoundRes.status).toBe(404);
+
+    // POST /api/localsend/v2/hashes (batch SHA-256)
+    const hashesRes = await fetch(`${baseUrl}/api/localsend/v2/hashes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: prep.sessionId, fileIds: [fileEntry!.id] }),
+    });
+    expect(hashesRes.status).toBe(200);
+    const hashesBody = (await hashesRes.json()) as { hashes: Record<string, string> };
+    expect(hashesBody.hashes[fileEntry!.id]).toMatch(/^[0-9a-f]{64}$/);
+
+    // Invalid sessionId rejected on /hashes
+    const badHashesRes = await fetch(`${baseUrl}/api/localsend/v2/hashes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'wrong', fileIds: [fileEntry!.id] }),
+    });
+    expect(badHashesRes.status).toBe(403);
+
+    // POST /api/localsend/v2/folder-digest
+    const digestRes = await fetch(`${baseUrl}/api/localsend/v2/folder-digest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: prep.sessionId }),
+    });
+    expect(digestRes.status).toBe(200);
+    const digestBody = (await digestRes.json()) as {
+      folderName: string;
+      digest: string;
+      fileCount: number;
+      emptyDirCount: number;
+    };
+    expect(digestBody.folderName).toBe(`${path.basename(tempDir)}/`);
+    expect(digestBody.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(digestBody.fileCount).toBe(1);
+    expect(digestBody.emptyDirCount).toBe(0);
   });
 
   it('enforces PIN protection on /prepare-download when configured', async () => {

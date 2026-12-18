@@ -8,15 +8,21 @@ import { Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import zlib from 'node:zlib';
 import * as tar from 'tar';
-import { DEFAULT_PORT, MAX_PORT_ATTEMPTS, PROTOCOL_VERSION } from '../constants.js';
+import {
+  DEFAULT_CONCURRENCY,
+  DEFAULT_PORT,
+  MAX_PORT_ATTEMPTS,
+  PROTOCOL_VERSION,
+} from '../constants.js';
 import type {
   DeviceInfo,
+  FolderDigestResponse,
   PrepareDownloadResponse,
   ScanResult,
   ServeOptions,
 } from '../types.js';
 import { shouldCompressFile } from '../utils/compression.js';
-import { computeFileSha256, scanPath } from '../utils/files.js';
+import { computeCanonicalFolderDigest, computeFileSha256, scanPath } from '../utils/files.js';
 import { generateSelfSignedCert } from '../utils/tls.js';
 import { MulticastResponder } from './discovery.js';
 
@@ -42,6 +48,35 @@ function sendJson(
     ...extraHeaders,
   });
   res.end(payload);
+}
+
+function readJsonBody(req: http.IncomingMessage, maxBytes = 1024 * 1024): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let received = 0;
+    req.on('data', (chunk: Buffer) => {
+      received += chunk.length;
+      if (received > maxBytes) {
+        req.resume();
+        reject(new Error('Request body too large.'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      const text = Buffer.concat(chunks).toString('utf8').trim();
+      if (!text) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(text));
+      } catch {
+        reject(new Error('Invalid JSON request body.'));
+      }
+    });
+    req.on('error', reject);
+  });
 }
 
 function drainRequestBody(req: http.IncomingMessage, maxBytes = 65536): Promise<void> {
@@ -111,6 +146,43 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
 
   // Lazy SHA-256 cache per fileId so startup stays instantaneous even for large directories
   const sha256Cache = new Map<string, string>();
+  let cachedFolderDigest: FolderDigestResponse | null = null;
+
+  const getOrComputeHashes = async (fileIds: string[]): Promise<Record<string, string>> => {
+    const result: Record<string, string> = {};
+    const toCompute: string[] = [];
+
+    for (const fileId of fileIds) {
+      if (!scan.fileMap.has(fileId)) continue;
+      const cached = sha256Cache.get(fileId);
+      if (cached) {
+        result[fileId] = cached;
+      } else {
+        toCompute.push(fileId);
+      }
+    }
+
+    if (toCompute.length > 0) {
+      let nextIdx = 0;
+      const workers = Math.min(DEFAULT_CONCURRENCY, toCompute.length);
+      await Promise.all(
+        Array.from({ length: workers }, async () => {
+          while (nextIdx < toCompute.length) {
+            const id = toCompute[nextIdx];
+            nextIdx += 1;
+            if (!id) break;
+            const indexed = scan.fileMap.get(id);
+            if (!indexed) continue;
+            const digest = await computeFileSha256(indexed.absolutePath);
+            sha256Cache.set(id, digest);
+            result[id] = digest;
+          }
+        }),
+      );
+    }
+
+    return result;
+  };
 
   const requestHandler = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     try {
@@ -144,6 +216,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           sessionId,
           info,
           files: scan.files,
+          emptyDirs: scan.emptyDirs,
         };
         const extraHeaders: Record<string, string> = {};
         if (preferCompress) {
@@ -153,6 +226,85 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           extraHeaders['X-BV-Tar'] = '1';
         }
         sendJson(res, 200, payload, extraHeaders);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/localsend/v2/hashes') {
+        let body: Record<string, unknown>;
+        try {
+          body = (await readJsonBody(req)) as Record<string, unknown>;
+        } catch {
+          sendJson(res, 400, { message: 'Invalid JSON body.' });
+          return;
+        }
+
+        const reqSessionId =
+          typeof body.sessionId === 'string' ? body.sessionId : url.searchParams.get('sessionId');
+        if (!reqSessionId) {
+          sendJson(res, 400, { message: 'Missing required parameter: sessionId.' });
+          return;
+        }
+        if (reqSessionId !== sessionId) {
+          sendJson(res, 403, { message: 'Invalid sessionId.' });
+          return;
+        }
+
+        const fileIds = Array.isArray(body.fileIds)
+          ? body.fileIds.filter((id): id is string => typeof id === 'string')
+          : Array.from(scan.fileMap.keys());
+
+        const hashes = await getOrComputeHashes(fileIds);
+        sendJson(res, 200, { hashes });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/localsend/v2/folder-digest') {
+        let body: Record<string, unknown>;
+        try {
+          body = (await readJsonBody(req)) as Record<string, unknown>;
+        } catch {
+          sendJson(res, 400, { message: 'Invalid JSON body.' });
+          return;
+        }
+
+        const reqSessionId =
+          typeof body.sessionId === 'string' ? body.sessionId : url.searchParams.get('sessionId');
+        if (!reqSessionId) {
+          sendJson(res, 400, { message: 'Missing required parameter: sessionId.' });
+          return;
+        }
+        if (reqSessionId !== sessionId) {
+          sendJson(res, 403, { message: 'Invalid sessionId.' });
+          return;
+        }
+        if (!scan.isDirectory) {
+          sendJson(res, 400, { message: 'Folder digest is only available when serving a directory.' });
+          return;
+        }
+
+        if (!cachedFolderDigest) {
+          const allFileIds = Array.from(scan.fileMap.keys());
+          const hashes = await getOrComputeHashes(allFileIds);
+          const canonicalEntries = allFileIds.map((id) => {
+            const meta = scan.fileMap.get(id)!.metadata;
+            return {
+              fileName: meta.fileName,
+              size: meta.size,
+              sha256: hashes[id] ?? '',
+            };
+          });
+          const digest = computeCanonicalFolderDigest(canonicalEntries, scan.emptyDirs);
+          cachedFolderDigest = {
+            folderName: `${scan.rootName}/`,
+            digest,
+            fileCount: scan.fileCount,
+            emptyDirCount: scan.emptyDirs.length,
+            hashes,
+            emptyDirs: scan.emptyDirs,
+          };
+        }
+
+        sendJson(res, 200, cachedFolderDigest);
         return;
       }
 

@@ -22,9 +22,9 @@ Share any file or folder over your local Wi-Fi/Ethernet network directly from th
 - **Multi-Session Ready** — Run multiple `bv-transfer -s` terminals on the same machine simultaneously; ports auto-increment (`6686`, `6687`, …) while sharing UDP discovery.
 - **Dynamic Interactive Selector** — Browse all discovered hosts grouped by `ip:port` using arrow keys, toggle multiple files/folders with `Space`, and press `Enter` to download.
 - **Direct Host Mode** — Target a specific IP with `-f 192.168.1.10` (port is optional and defaults to `6686`).
-- **Parallel Folder Downloads** — Downloads multiple files concurrently (default: 4 workers, configurable via `--concurrency`) for fast multi-file transfers.
+- **CPU-Thread Parallel Downloads** — Automatically scales parallel file downloads to your machine's available CPU threads (`os.availableParallelism()`), tunable via `--concurrency`.
 - **On-the-Fly Gzip Compression (`-c`)** — Streams gzip compression via `node:zlib` for text/code/compressible files (automatically skipping already-compressed media & archives).
-- **SHA-256 Integrity Verification** — Every downloaded file is verified in streaming against the server's `X-File-SHA256` checksum.
+- **SHA-256 Integrity & Folder Authenticity** — Verifies every file with `SHA-256` (with batch hash pre-checking and 1 automatic retry on transient mismatch), preserves empty subdirectories, and validates a **canonical SHA-256 folder tree digest** after transfer — even **without `--tar`**.
 - **Streaming Tar Archives (`--tar`)** — Transfers entire folders in a single streaming `.tar` (or `.tar.gz` with `-c`) request with zero temp files on disk — ideal for projects with thousands of small files.
 - **Smart SHA-256 Resume & Atomic Writes** — Checks size and `SHA-256` (via `HEAD`) before skipping existing files, automatically re-downloading truncated or modified files, and writes to `.bvpart` until verified. Pass `-o, --overwrite` to force re-download.
 - **Live Progress on Client & Server** — Real-time `%` progress for both total transfer and current file on `--get`, plus live per-client `%` transfer progress on `--serve`.
@@ -109,22 +109,39 @@ bv-transfer -g ./downloads -f 192.168.1.10 --pin 1234
 
 ## CLI Flags Reference
 
-| Short | Long | Argument | Default | Mode | Description |
-| --- | --- | --- | --- | --- | --- |
-| `-s` | `--serve` | `<path>` | — | Serve | Share a file or folder on the local network |
-| `-g` | `--get` | `[path]` | `.` | Get | Discover hosts and download selected items into `[path]` |
-| `-f` | `--from` | `<ip[:port]>` | — | Get | Connect directly to a specific host (port defaults to `6686`) |
-| `-p` | `--port` | `<number>` | `6686` | Serve | Strict TCP port to bind (omitting enables `6686+` auto-increment) |
-| `-n` | `--name` | `<alias>` | OS hostname | Serve | Custom display name shown to peers |
-| `-t` | `--timeout` | `<ms>` | `1500` | Get | LAN multicast discovery timeout in milliseconds |
-| `-c` | `--compress` | — | `false` | Serve / Get | Enable on-the-fly gzip streaming compression for compressible files |
-| — | `--tar` | — | `false` | Serve / Get | Stream folders as a single tar/tar.gz archive (zero temp files) |
-| — | `--https` | — | `false` | Serve / Get | Use encrypted HTTPS with an ephemeral self-signed TLS certificate |
-| `-o` | `--overwrite` | — | `false` | Get | Overwrite existing files instead of skipping them |
-| — | `--concurrency` | `<number>` | `4` | Get | Max parallel file downloads (range `1–16`) |
-| — | `--pin` | `<pin>` | — | Serve / Get | Optional PIN to protect a share or authenticate a download |
-| `-v` | `--version` | — | — | Global | Print CLI version |
-| `-h` | `--help` | — | — | Global | Display help and usage information |
+### Serve-Only Flags (`--serve`)
+
+| Short | Long | Argument | Default | Description |
+| --- | --- | --- | --- | --- |
+| `-s` | `--serve` | `<path>` | — | Share a file or folder on the local network |
+| `-p` | `--port` | `<number>` | `6686` | Strict TCP port to bind (omitting enables `6686+` auto-increment) |
+| `-n` | `--name` | `<alias>` | OS hostname | Custom display name shown to peers |
+
+### Get-Only Flags (`--get`)
+
+| Short | Long | Argument | Default | Description |
+| --- | --- | --- | --- | --- |
+| `-g` | `--get` | `[path]` | `.` | Discover hosts and download selected items into `[path]` |
+| `-f` | `--from` | `<ip[:port]>` | — | Connect directly to a specific host (port defaults to `6686`) |
+| `-t` | `--timeout` | `<ms>` | `1500` | LAN multicast discovery timeout in milliseconds |
+| `-o` | `--overwrite` | — | `false` | Overwrite existing files instead of skipping identical files |
+| — | `--concurrency` | `<number>` | CPU threads | Max parallel file downloads (`1–128`, defaults to `os.availableParallelism()`) |
+
+### Shared Flags (Serve & Get)
+
+| Short | Long | Argument | Default | Description |
+| --- | --- | --- | --- | --- |
+| `-c` | `--compress` | — | `false` | Enable on-the-fly gzip streaming compression for compressible files |
+| — | `--tar` | — | `false` | Stream folders as a single tar/tar.gz archive (zero temp files) |
+| — | `--https` | — | `false` | Use encrypted HTTPS with an ephemeral self-signed TLS certificate |
+| — | `--pin` | `<pin>` | — | Optional PIN to protect a share or authenticate a download |
+
+### Global Flags
+
+| Short | Long | Argument | Default | Description |
+| --- | --- | --- | --- | --- |
+| `-v` | `--version` | — | — | Print CLI version |
+| `-h` | `--help` | — | — | Display help and usage information |
 
 ## How It Works
 

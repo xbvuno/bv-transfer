@@ -8,6 +8,7 @@ import {
   downloadFilesParallel,
   downloadFolderTar,
   fetchHostManifest,
+  verifyReceivedFolder,
 } from '../src/core/client.js';
 import { startShareServer, type ShareServerHandle } from '../src/core/server.js';
 
@@ -196,6 +197,65 @@ describe('end-to-end client <-> server file transfer', () => {
     // Re-extract with overwrite=true should restore remote file
     await downloadFolderTar(host, entry, destDir, { compress: false, overwrite: true });
     expect(fs.readFileSync(extractedB, 'utf8')).toBe('beta-content');
+
+    // Verify full folder authenticity after tar extraction
+    const tarVerification = await verifyReceivedFolder(host, entry, destDir);
+    expect(tarVerification.authentic).toBe(true);
+    expect(tarVerification.localDigest).toBe(tarVerification.remoteDigest);
+  });
+
+  it('verifies end-to-end folder authenticity WITHOUT --tar (including empty dirs, tamper, and missing file detection)', async () => {
+    fs.writeFileSync(path.join(sourceDir, 'one.txt'), 'file-one');
+    fs.mkdirSync(path.join(sourceDir, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(sourceDir, 'nested', 'two.bin'), crypto.randomBytes(2048));
+    fs.mkdirSync(path.join(sourceDir, 'empty-sub'), { recursive: true });
+
+    const server = await startShareServer({
+      targetPath: sourceDir,
+      port: 18712,
+      enableDiscovery: false,
+    });
+    activeServers.push(server);
+
+    const host = await fetchHostManifest('127.0.0.1', server.port);
+    const rootName = path.basename(sourceDir);
+    const entry = host.entries[0]!;
+    expect(entry.emptyDirs).toEqual([`${rootName}/empty-sub`]);
+
+    // Download all files in parallel WITHOUT --tar
+    const tasks = entry.files.map((file) => ({ host, file }));
+    const { succeeded, failed } = await downloadFilesParallel(tasks, destDir);
+    expect(failed).toHaveLength(0);
+    expect(succeeded).toHaveLength(2);
+
+    // 1. Folder verification recreates empty-sub and confirms 100% authenticity
+    const okResult = await verifyReceivedFolder(host, entry, destDir);
+    expect(okResult.authentic).toBe(true);
+    expect(okResult.localDigest).toBe(okResult.remoteDigest);
+    expect(okResult.emptyDirCount).toBe(1);
+    expect(fs.existsSync(path.join(destDir, rootName, 'empty-sub'))).toBe(true);
+
+    // 2. Tamper with 1 byte of a received file -> authenticity check MUST FAIL
+    const onePath = path.join(destDir, rootName, 'one.txt');
+    fs.writeFileSync(onePath, 'file-ONE');
+    const tamperedResult = await verifyReceivedFolder(host, entry, destDir);
+    expect(tamperedResult.authentic).toBe(false);
+    expect(tamperedResult.mismatchedFiles).toEqual([`${rootName}/one.txt`]);
+
+    // 3. Delete a received file -> authenticity check MUST FAIL and list missing file
+    fs.rmSync(onePath);
+    const missingResult = await verifyReceivedFolder(host, entry, destDir);
+    expect(missingResult.authentic).toBe(false);
+    expect(missingResult.missingFiles).toEqual([`${rootName}/one.txt`]);
+
+    // 4. Re-running downloadFilesParallel uses batch /hashes skip for two.bin and restores one.txt
+    const resumed = await downloadFilesParallel(tasks, destDir);
+    expect(resumed.failed).toHaveLength(0);
+    expect(resumed.succeeded.filter((r) => r.skipped)).toHaveLength(1);
+    expect(resumed.succeeded.filter((r) => !r.skipped)).toHaveLength(1);
+
+    const restoredResult = await verifyReceivedFolder(host, entry, destDir);
+    expect(restoredResult.authentic).toBe(true);
   });
 
   it('supports encrypted HTTPS transfers with an ephemeral self-signed TLS certificate', async () => {
