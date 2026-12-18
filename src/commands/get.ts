@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { checkbox, confirm, password, Separator } from '@inquirer/prompts';
 import chalk from 'chalk';
+import figures from 'figures';
 import ora from 'ora';
 import {
   DEFAULT_CONCURRENCY,
@@ -145,12 +146,12 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       }
       hosts.push(host);
       spinner.stopAndPersist({
-        symbol: chalk.green('✓'),
+        symbol: chalk.green(figures.tick),
         text: `Connected to ${chalk.cyan(`${host.protocol}://${host.ip}:${host.port}`)} (${host.info.alias})`,
       });
     } catch (err) {
       spinner.stopAndPersist({
-        symbol: chalk.red('×'),
+        symbol: chalk.red(figures.cross),
         text: chalk.red(err instanceof Error ? err.message : String(err)),
       });
       process.exitCode = 1;
@@ -167,7 +168,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       const peers = await discoverHosts({ timeoutMs });
       if (peers.length === 0) {
         spinner.stopAndPersist({
-          symbol: chalk.yellow('!'),
+          symbol: chalk.yellow(figures.warning),
           text: chalk.yellow('No active hosts found on the local network.'),
         });
         console.log(
@@ -223,7 +224,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
 
       if (hosts.length === 0) {
         spinner.stopAndPersist({
-          symbol: chalk.red('×'),
+          symbol: chalk.red(figures.cross),
           text: chalk.red(
             'Discovered host(s), but could not retrieve file lists (check firewall or PIN).',
           ),
@@ -233,12 +234,12 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       }
 
       spinner.stopAndPersist({
-        symbol: chalk.green('✓'),
+        symbol: chalk.green(figures.tick),
         text: `Discovered ${hosts.length} host(s) on the network.`,
       });
     } catch (err) {
       spinner.stopAndPersist({
-        symbol: chalk.red('×'),
+        symbol: chalk.red(figures.cross),
         text: chalk.red(err instanceof Error ? err.message : String(err)),
       });
       process.exitCode = 1;
@@ -286,9 +287,9 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       loop: false,
       theme: {
         icon: {
-          checked: chalk.green('◉'),
-          unchecked: '◯',
-          cursor: chalk.cyan('▸'),
+          checked: chalk.green(figures.radioOn),
+          unchecked: figures.radioOff,
+          cursor: chalk.cyan(figures.pointer),
         },
       },
       validate: (items) =>
@@ -378,14 +379,14 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
             ? chalk.magenta('tar.gz')
             : chalk.cyan('tar');
       tarSpinner.stopAndPersist({
-        symbol: chalk.green('✓'),
+        symbol: chalk.green(figures.tick),
         text: `Extracted ${chalk.green(entry.name)} ${chalk.dim(`(${result.fileCount} files, ${formatBytes(result.totalSize)}) [${modeTag}]`)}`,
       });
     } catch (err) {
       errorCount += 1;
       process.exitCode = 1;
       tarSpinner.stopAndPersist({
-        symbol: chalk.red('×'),
+        symbol: chalk.red(figures.cross),
         text: chalk.red(err instanceof Error ? err.message : String(err)),
       });
     }
@@ -477,17 +478,17 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         if (result.skipped) {
           skippedFiles += 1;
           console.log(
-            `${chalk.yellow('↷')} ${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(same sha256 | use -o to force)')}`,
+            `${chalk.yellow(figures.arrowRight)} ${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(same sha256 | use -o to force)')}`,
           );
         } else {
           downloadedFiles += 1;
           totalBytes += result.file.size;
           const tags: string[] = [];
-          if (result.verified) tags.push(chalk.green('sha256 ✓'));
+          if (result.verified) tags.push(chalk.green(`sha256 ${figures.tick}`));
           if (result.compressed) tags.push(chalk.magenta(result.codec ?? 'gzip'));
           const suffix = tags.length > 0 ? ` ${chalk.dim(`[${tags.join(', ')}]`)}` : '';
           console.log(
-            `${chalk.green('✓')} Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
+            `${chalk.green(figures.tick)} Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
           );
         }
         if (completedCount < fileTasks.length) {
@@ -499,7 +500,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         completedCount += 1;
         errorCount += 1;
         clearBottomBlock();
-        console.log(`${chalk.red('×')} ${chalk.red(`${task.file.fileName}: ${error.message}`)}`);
+        console.log(`${chalk.red(figures.cross)} ${chalk.red(`${task.file.fileName}: ${error.message}`)}`);
         process.exitCode = 1;
         if (completedCount < fileTasks.length) {
           activeFileLine = `Downloading ${completedCount}/${fileTasks.length} file(s)...`;
@@ -538,8 +539,8 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         const emptyNote =
           verification.emptyDirCount > 0 ? `, ${verification.emptyDirCount} empty dir(s)` : '';
         verifySpinner.stopAndPersist({
-          symbol: chalk.green('✓'),
-          text: `Folder ${chalk.green.bold(verification.folderName)} verified authentic ${chalk.dim(`(tree SHA-256: ${verification.localDigest.slice(0, 12)}… — ${verification.fileCount} file(s)${emptyNote})`)}`,
+          symbol: chalk.green(figures.tick),
+          text: `Folder ${chalk.green.bold(verification.folderName)} verified authentic ${chalk.dim(`(tree SHA-256: ${verification.localDigest.slice(0, 12)}${figures.ellipsis} ${figures.line} ${verification.fileCount} file(s)${emptyNote})`)}`,
         });
       } else {
         errorCount += 1;
@@ -558,7 +559,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
           reasons.push(`${verification.leftoverPartFiles.length} leftover .bvpart file(s)`);
         }
         verifySpinner.stopAndPersist({
-          symbol: chalk.red('×'),
+          symbol: chalk.red(figures.cross),
           text: chalk.red(
             `Folder ${verification.folderName} authenticity check FAILED (${reasons.join(', ') || 'tree digest mismatch'}).`,
           ),
@@ -566,7 +567,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       }
     } catch (err) {
       verifySpinner.stopAndPersist({
-        symbol: chalk.yellow('!'),
+        symbol: chalk.yellow(figures.warning),
         text: chalk.yellow(
           `Could not verify folder digest for ${entry.name}: ${err instanceof Error ? err.message : String(err)}`,
         ),
