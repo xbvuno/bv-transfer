@@ -467,7 +467,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         if (result.skipped) {
           skippedFiles += 1;
           console.log(
-            `${chalk.yellow('↷')} ${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(identical sha256 — use -o to force)')}`,
+            `${chalk.yellow('↷')} ${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(same sha256 | use -o to force)')}`,
           );
         } else {
           downloadedFiles += 1;
