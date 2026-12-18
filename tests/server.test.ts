@@ -27,6 +27,7 @@ describe('share HTTP server', () => {
       targetPath: tempDir,
       port: 17686,
       alias: 'UnitTestHost',
+      https: false,
       enableDiscovery: false,
     });
     activeServers.push(server);
@@ -126,6 +127,7 @@ describe('share HTTP server', () => {
       targetPath: tempDir,
       port: 17786,
       pin: '4321',
+      https: false,
       enableDiscovery: false,
     });
     activeServers.push(server);

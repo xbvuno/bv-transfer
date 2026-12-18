@@ -44,6 +44,7 @@ const sharedHttpsAgent = new https.Agent({
 
 export interface FetchManifestOptions {
   pin?: string;
+  /** Explicit protocol, or omit to auto-detect (tries HTTPS first, falls back to HTTP). */
   protocol?: 'http' | 'https';
   timeoutMs?: number;
 }
@@ -137,16 +138,12 @@ function readResponseBody(res: http.IncomingMessage): Promise<string> {
   });
 }
 
-/**
- * Queries a host's LocalSend v2 `prepare-download` endpoint over HTTP or HTTPS
- * to retrieve its metadata, file manifest, and empty directories.
- */
-export async function fetchHostManifest(
+async function fetchHostManifestWithProtocol(
   ip: string,
   port: number,
-  options: FetchManifestOptions = {},
+  protocol: 'http' | 'https',
+  options: FetchManifestOptions,
 ): Promise<DiscoveredHost> {
-  const protocol: 'http' | 'https' = options.protocol ?? 'http';
   const url = new URL(`${protocol}://${ip}:${port}/api/localsend/v2/prepare-download`);
   if (options.pin) {
     url.searchParams.set('pin', options.pin);
@@ -170,7 +167,9 @@ export async function fetchHostManifest(
   const statusCode = res.statusCode ?? 0;
 
   if (statusCode === 401) {
-    throw new Error(`Authentication failed for ${ip}:${port}: invalid or missing PIN.`);
+    const authErr = new Error(`Authentication failed for ${ip}:${port}: invalid or missing PIN.`);
+    authErr.name = 'AuthError';
+    throw authErr;
   }
 
   if (statusCode < 200 || statusCode >= 300) {
@@ -188,14 +187,41 @@ export async function fetchHostManifest(
     ip,
     port,
     protocol,
-    serverPrefersCompress: res.headers['x-bv-compress'] === '1',
-    serverPrefersTar: res.headers['x-bv-tar'] === '1',
     info: data.info,
     sessionId: data.sessionId,
     files: data.files,
     emptyDirs,
     entries: groupFilesIntoEntries(data.files, emptyDirs),
   };
+}
+
+/**
+ * Queries a host's LocalSend v2 `prepare-download` endpoint over HTTPS or HTTP
+ * to retrieve its metadata, file manifest, and empty directories.
+ * When `options.protocol` is omitted, tries HTTPS first and automatically falls back to HTTP.
+ */
+export async function fetchHostManifest(
+  ip: string,
+  port: number,
+  options: FetchManifestOptions = {},
+): Promise<DiscoveredHost> {
+  if (options.protocol) {
+    return fetchHostManifestWithProtocol(ip, port, options.protocol, options);
+  }
+
+  try {
+    return await fetchHostManifestWithProtocol(ip, port, 'https', options);
+  } catch (httpsErr) {
+    // Do not fall back to plain HTTP if the server rejected our PIN over HTTPS
+    if (httpsErr instanceof Error && httpsErr.name === 'AuthError') {
+      throw httpsErr;
+    }
+    try {
+      return await fetchHostManifestWithProtocol(ip, port, 'http', options);
+    } catch {
+      throw httpsErr;
+    }
+  }
 }
 
 /**
@@ -296,7 +322,7 @@ async function performSingleDownloadAttempt(
   url.searchParams.set('sessionId', host.sessionId);
   url.searchParams.set('fileId', file.id);
 
-  const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
+  const wantCompress = Boolean(options.compress);
   const headers: Record<string, string> = wantCompress
     ? { 'Accept-Encoding': 'zstd, gzip' }
     : {};
@@ -464,7 +490,7 @@ export async function downloadFolderTar(
   const url = new URL(`${host.protocol}://${host.ip}:${host.port}/api/localsend/v2/download-tar`);
   url.searchParams.set('sessionId', host.sessionId);
 
-  const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
+  const wantCompress = Boolean(options.compress);
   const headers: Record<string, string> = wantCompress
     ? { 'Accept-Encoding': 'zstd, gzip' }
     : {};

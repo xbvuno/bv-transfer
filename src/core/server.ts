@@ -126,9 +126,7 @@ function normalizeClientIp(remoteAddress: string | undefined): string {
 export async function startShareServer(options: ServeOptions): Promise<ShareServerHandle> {
   const scan = scanPath(options.targetPath);
   const alias = options.alias?.trim() || os.hostname();
-  const useHttps = options.https ?? false;
-  const preferCompress = options.compress ?? false;
-  const preferTar = options.tar ?? false;
+  const useHttps = options.https ?? true;
   const sessionId = crypto.randomUUID();
   const requestedPort = options.port ?? DEFAULT_PORT;
   const strictPort = options.strictPort ?? false;
@@ -222,14 +220,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           files: scan.files,
           emptyDirs: scan.emptyDirs,
         };
-        const extraHeaders: Record<string, string> = {};
-        if (preferCompress) {
-          extraHeaders['X-BV-Compress'] = '1';
-        }
-        if (preferTar && scan.isDirectory) {
-          extraHeaders['X-BV-Tar'] = '1';
-        }
-        sendJson(res, 200, payload, extraHeaders);
+        sendJson(res, 200, payload);
         return;
       }
 

@@ -1,10 +1,10 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { DEFAULT_PORT } from '../constants.js';
 import { startShareServer } from '../core/server.js';
 import type { DownloadProgressEvent } from '../types.js';
 import { groupFilesIntoEntries } from '../utils/files.js';
 import { formatBytes, getLocalIPv4Addresses } from '../utils/network.js';
+import { symbols } from '../utils/ui.js';
 
 export interface RunServeCommandOptions {
   targetPath: string;
@@ -12,30 +12,41 @@ export interface RunServeCommandOptions {
   strictPort?: boolean;
   alias?: string;
   pin?: string;
-  https?: boolean;
-  compress?: boolean;
-  tar?: boolean;
+  http?: boolean;
 }
 
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
-  const spinner = ora('Scanning path and starting share server...').start();
+  const spinner = ora({
+    spinner: 'dots',
+    text: 'Scanning path and starting share server...',
+  }).start();
 
   const activeTransfers = new Map<string, DownloadProgressEvent>();
   const isTty = Boolean(process.stdout.isTTY);
+  let renderedActiveLines = 0;
 
-  const renderActiveLine = () => {
+  const clearActiveBlock = () => {
+    if (!isTty || renderedActiveLines === 0) return;
+    process.stdout.write(`\x1b[${renderedActiveLines}A\r\x1b[J`);
+    renderedActiveLines = 0;
+  };
+
+  const renderActiveBlock = () => {
     if (!isTty) return;
-    if (activeTransfers.size === 0) {
-      process.stdout.write('\r\x1b[2K');
-      return;
+    clearActiveBlock();
+    if (activeTransfers.size === 0) return;
+
+    const lines: string[] = [];
+    for (const transfer of activeTransfers.values()) {
+      const codecLabel = transfer.codec ?? 'gzip';
+      const compressBadge = transfer.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
+      lines.push(
+        `${chalk.cyan(symbols.arrowUp)} ${chalk.cyan(transfer.clientIp)} ${symbols.arrowLeft} ${chalk.bold(transfer.fileName)} ${chalk.yellow.bold(`${transfer.percent}%`)} ${chalk.dim(`(${formatBytes(transfer.sentBytes)} / ${formatBytes(transfer.totalBytes)})`)}${compressBadge}`,
+      );
     }
-    const entries = Array.from(activeTransfers.values());
-    const primary = entries[entries.length - 1]!;
-    const extra = entries.length > 1 ? chalk.dim(` (+${entries.length - 1} active)`) : '';
-    const codecLabel = primary.codec ?? 'gzip';
-    const compressBadge = primary.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
-    const line = `${chalk.cyan('↑')} ${chalk.cyan(primary.clientIp)} ← ${chalk.bold(primary.fileName)} ${chalk.yellow.bold(`${primary.percent}%`)} ${chalk.dim(`(${formatBytes(primary.sentBytes)} / ${formatBytes(primary.totalBytes)})`)}${compressBadge}${extra}`;
-    process.stdout.write(`\r\x1b[2K${line}`);
+
+    process.stdout.write(`${lines.join('\n')}\n`);
+    renderedActiveLines = lines.length;
   };
 
   try {
@@ -45,34 +56,30 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       strictPort: options.strictPort,
       alias: options.alias,
       pin: options.pin,
-      https: options.https,
-      compress: options.compress,
-      tar: options.tar,
+      https: !options.http,
       onDownloadProgress: (event) => {
         if (event.done) {
+          clearActiveBlock();
           activeTransfers.delete(event.transferId);
-          if (isTty) {
-            process.stdout.write('\r\x1b[2K');
-          }
           const time = new Date().toLocaleTimeString();
           const codecLabel = event.codec ?? 'gzip';
           const compressBadge = event.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
           console.log(
-            `${chalk.green('✔')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} ← ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
+            `${chalk.green(symbols.tick)} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} ${symbols.arrowLeft} ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
           );
-          renderActiveLine();
+          renderActiveBlock();
         } else {
           activeTransfers.set(event.transferId, event);
-          renderActiveLine();
+          renderActiveBlock();
         }
       },
     });
 
-    spinner.succeed(chalk.green('Share server is live on the local network!'));
+    spinner.stop();
+    console.log(chalk.green.bold('Share server is live on the local network'));
 
     const addresses = getLocalIPv4Addresses();
-    const primaryIp = addresses[0] ?? '127.0.0.1';
-    const entries = groupFilesIntoEntries(handle.scan.files);
+    const entries = groupFilesIntoEntries(handle.scan.files, handle.scan.emptyDirs);
     const scheme = handle.protocol;
 
     console.log();
@@ -95,14 +102,8 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     );
     if (handle.protocol === 'https') {
       console.log(
-        `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}…`)}`,
+        `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}${symbols.ellipsis}`)}`,
       );
-    }
-    if (options.compress) {
-      console.log(`  ${chalk.bold('Compression:')} ${chalk.magenta('zstd / gzip enabled (Node 24 native streaming)')}`);
-    }
-    if (options.tar && handle.scan.isDirectory) {
-      console.log(`  ${chalk.bold('Tar stream:')}  ${chalk.cyan('enabled (single-request folder streaming)')}`);
     }
     if (options.pin) {
       console.log(`  ${chalk.bold('PIN:')}         ${chalk.yellow(options.pin)}`);
@@ -117,25 +118,21 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
           entry.kind === 'folder'
             ? `${chalk.blue.bold(entry.name)} ${chalk.dim(`(${entry.fileCount} files, ${formatBytes(entry.totalSize)})`)}`
             : `${entry.name} ${chalk.dim(`(${formatBytes(entry.totalSize)})`)}`;
-        console.log(`    - ${label}`);
+        console.log(`    ${symbols.bullet} ${label}`);
       }
       if (entries.length > preview.length) {
         console.log(chalk.dim(`    ... and ${entries.length - preview.length} more`));
       }
     }
 
-    const fromTarget =
-      handle.port === DEFAULT_PORT ? primaryIp : `${primaryIp}:${handle.port}`;
-    const httpsFlag = handle.protocol === 'https' ? ' --https' : '';
     console.log();
     console.log(
-      chalk.dim(
-        `  Receive on another device: bv-transfer -g   or   bv-transfer -g -f ${fromTarget}${httpsFlag}`,
-      ),
+      `  ${chalk.dim('Receive on another device:')} ${chalk.yellow.bold('bv-transfer -g')}`,
     );
     console.log(chalk.dim('  Press Ctrl+C to stop serving.\n'));
 
     const shutdown = async () => {
+      clearActiveBlock();
       console.log(chalk.dim('\nShutting down share server...'));
       await handle.close();
       process.exit(0);
@@ -144,7 +141,10 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     process.once('SIGINT', () => void shutdown());
     process.once('SIGTERM', () => void shutdown());
   } catch (err) {
-    spinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
+    spinner.stopAndPersist({
+      symbol: chalk.red(symbols.cross),
+      text: chalk.red(err instanceof Error ? err.message : String(err)),
+    });
     process.exitCode = 1;
   }
 }
