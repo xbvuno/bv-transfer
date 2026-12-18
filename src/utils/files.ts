@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import mime from 'mime-types';
+import { STREAM_HIGH_WATER_MARK } from '../constants.js';
 import type { FileMetadata, IndexedFile, ScanResult, SelectableEntry } from '../types.js';
 
 function toPosixRelative(relativePath: string): string {
@@ -258,7 +259,7 @@ export function resolveSafeDestination(baseDir: string, relativeFileName: string
 export async function computeFileSha256(filePath: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
+    const stream = fs.createReadStream(filePath, { highWaterMark: STREAM_HIGH_WATER_MARK });
     let digest: string | null = null;
     let failed = false;
 

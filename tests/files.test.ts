@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FileMetadata } from '../src/types.js';
-import { shouldCompressFile } from '../src/utils/compression.js';
+import { negotiateCompression, shouldCompressFile } from '../src/utils/compression.js';
 import {
   computeCanonicalFolderDigest,
   computeFileSha256,
@@ -223,14 +223,23 @@ describe('files utilities', () => {
     });
   });
 
-  describe('shouldCompressFile', () => {
-    it('compresses eligible text/code files >= 1 KB and skips tiny or already-compressed files', () => {
+  describe('shouldCompressFile & negotiateCompression', () => {
+    it('compresses eligible text/code files >= 1 KB and skips tiny, media, archive, and game container files', () => {
       expect(shouldCompressFile('notes.txt', 'text/plain', 4096)).toBe(true);
       expect(shouldCompressFile('data.json', 'application/json', 2048)).toBe(true);
       expect(shouldCompressFile('tiny.txt', 'text/plain', 256)).toBe(false);
       expect(shouldCompressFile('movie.mp4', 'video/mp4', 10_000_000)).toBe(false);
       expect(shouldCompressFile('archive.zip', 'application/zip', 500_000)).toBe(false);
       expect(shouldCompressFile('photo.png', 'image/png', 100_000)).toBe(false);
+      expect(shouldCompressFile('assets.pak', 'application/octet-stream', 50_000_000)).toBe(false);
+      expect(shouldCompressFile('textures.vpk', 'application/octet-stream', 50_000_000)).toBe(false);
+    });
+
+    it('prefers Node 24 native zstd over gzip when both are accepted', () => {
+      expect(negotiateCompression('zstd, gzip')).toBe('zstd');
+      expect(negotiateCompression('gzip')).toBe('gzip');
+      expect(negotiateCompression('identity')).toBeNull();
+      expect(negotiateCompression(undefined)).toBeNull();
     });
   });
 });

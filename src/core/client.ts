@@ -4,22 +4,43 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import type { Readable } from 'node:stream';
-import zlib from 'node:zlib';
 import * as tar from 'tar';
-import { DEFAULT_CONCURRENCY, HTTP_REQUEST_TIMEOUT_MS } from '../constants.js';
+import {
+  DEFAULT_CONCURRENCY,
+  HTTP_REQUEST_TIMEOUT_MS,
+  MAX_CONCURRENCY,
+  STREAM_HIGH_WATER_MARK,
+} from '../constants.js';
 import type {
+  CompressionCodec,
   DiscoveredHost,
   FileMetadata,
   FolderDigestResponse,
   PrepareDownloadResponse,
   SelectableEntry,
 } from '../types.js';
+import { createDecompressStream } from '../utils/compression.js';
 import {
   computeCanonicalFolderDigest,
   computeFileSha256,
   groupFilesIntoEntries,
   resolveSafeDestination,
 } from '../utils/files.js';
+
+// Shared Keep-Alive agents reuse TCP/TLS sockets across parallel workers (huge speedup on LAN)
+const sharedHttpAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 10_000,
+  maxSockets: MAX_CONCURRENCY,
+});
+
+const sharedHttpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 10_000,
+  maxSockets: MAX_CONCURRENCY,
+  // LAN self-signed certificates are expected when --https is enabled (LocalSend v2 style)
+  rejectUnauthorized: false,
+});
 
 export interface FetchManifestOptions {
   pin?: string;
@@ -41,6 +62,7 @@ export interface DownloadFileResult {
   savedPath: string;
   skipped: boolean;
   compressed: boolean;
+  codec?: CompressionCodec;
   sha256: string;
   verified: boolean;
 }
@@ -49,6 +71,7 @@ export interface DownloadTarResult {
   entry: SelectableEntry;
   destDir: string;
   compressed: boolean;
+  codec?: CompressionCodec;
   fileCount: number;
   totalSize: number;
 }
@@ -88,11 +111,11 @@ function sendHttpRequest(
         method,
         headers: reqHeaders,
         timeout: timeoutMs,
-        // LAN self-signed certificates are expected when --https is enabled (LocalSend v2 style)
-        ...(protocol === 'https' ? { rejectUnauthorized: false } : {}),
+        agent: protocol === 'https' ? sharedHttpsAgent : sharedHttpAgent,
       },
       (res) => resolve(res),
     );
+    req.setNoDelay(true);
 
     req.on('timeout', () => {
       req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
@@ -274,7 +297,9 @@ async function performSingleDownloadAttempt(
   url.searchParams.set('fileId', file.id);
 
   const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
-  const headers: Record<string, string> = wantCompress ? { 'Accept-Encoding': 'gzip' } : {};
+  const headers: Record<string, string> = wantCompress
+    ? { 'Accept-Encoding': 'zstd, gzip' }
+    : {};
 
   let res: http.IncomingMessage;
   try {
@@ -292,7 +317,11 @@ async function performSingleDownloadAttempt(
     );
   }
 
-  const isGzip = String(res.headers['content-encoding'] ?? '').toLowerCase() === 'gzip';
+  const { codec, stream: decompressStream } = createDecompressStream(
+    typeof res.headers['content-encoding'] === 'string'
+      ? res.headers['content-encoding']
+      : undefined,
+  );
   const expectedSha256Header = res.headers['x-file-sha256'];
   const expectedSha256 =
     typeof expectedSha256Header === 'string'
@@ -303,10 +332,12 @@ async function performSingleDownloadAttempt(
   const totalBytes = originalSizeHeader ? Number(originalSizeHeader) : file.size;
 
   const hash = crypto.createHash('sha256');
-  const writeStream = fs.createWriteStream(partPath);
+  const writeStream = fs.createWriteStream(partPath, {
+    highWaterMark: STREAM_HIGH_WATER_MARK,
+  });
   let receivedBytes = 0;
 
-  const sourceStream: Readable = isGzip ? res.pipe(zlib.createGunzip()) : res;
+  const sourceStream: Readable = decompressStream ? res.pipe(decompressStream) : res;
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -347,7 +378,8 @@ async function performSingleDownloadAttempt(
     file,
     savedPath: safePath,
     skipped: false,
-    compressed: isGzip,
+    compressed: codec !== null,
+    codec: codec ?? undefined,
     sha256: actualSha256,
     verified: shouldVerify,
   };
@@ -433,7 +465,9 @@ export async function downloadFolderTar(
   url.searchParams.set('sessionId', host.sessionId);
 
   const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
-  const headers: Record<string, string> = wantCompress ? { 'Accept-Encoding': 'gzip' } : {};
+  const headers: Record<string, string> = wantCompress
+    ? { 'Accept-Encoding': 'zstd, gzip' }
+    : {};
 
   let res: http.IncomingMessage;
   try {
@@ -451,12 +485,18 @@ export async function downloadFolderTar(
     );
   }
 
-  const isGzip = String(res.headers['content-encoding'] ?? '').toLowerCase() === 'gzip';
+  const { codec, stream: decompressStream } = createDecompressStream(
+    typeof res.headers['content-encoding'] === 'string'
+      ? res.headers['content-encoding']
+      : undefined,
+  );
   const totalBytes = entry.totalSize;
   let receivedBytes = 0;
 
+  const tarInputStream: Readable = decompressStream ? res.pipe(decompressStream) : res;
+
   async function* trackedChunks(): AsyncIterable<Uint8Array> {
-    for await (const chunk of res) {
+    for await (const chunk of tarInputStream) {
       const buf = chunk as Buffer;
       receivedBytes += buf.length;
       options.onProgress?.(receivedBytes, totalBytes);
@@ -475,7 +515,8 @@ export async function downloadFolderTar(
   return {
     entry,
     destDir: path.resolve(destDir),
-    compressed: isGzip,
+    compressed: codec !== null,
+    codec: codec ?? undefined,
     fileCount: entry.fileCount,
     totalSize: entry.totalSize,
   };

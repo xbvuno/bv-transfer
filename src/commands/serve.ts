@@ -32,8 +32,9 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     const entries = Array.from(activeTransfers.values());
     const primary = entries[entries.length - 1]!;
     const extra = entries.length > 1 ? chalk.dim(` (+${entries.length - 1} active)`) : '';
-    const gzipBadge = primary.compressed ? chalk.magenta(' [gzip]') : '';
-    const line = `${chalk.cyan('↑')} ${chalk.cyan(primary.clientIp)} ← ${chalk.bold(primary.fileName)} ${chalk.yellow.bold(`${primary.percent}%`)} ${chalk.dim(`(${formatBytes(primary.sentBytes)} / ${formatBytes(primary.totalBytes)})`)}${gzipBadge}${extra}`;
+    const codecLabel = primary.codec ?? 'gzip';
+    const compressBadge = primary.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
+    const line = `${chalk.cyan('↑')} ${chalk.cyan(primary.clientIp)} ← ${chalk.bold(primary.fileName)} ${chalk.yellow.bold(`${primary.percent}%`)} ${chalk.dim(`(${formatBytes(primary.sentBytes)} / ${formatBytes(primary.totalBytes)})`)}${compressBadge}${extra}`;
     process.stdout.write(`\r\x1b[2K${line}`);
   };
 
@@ -54,9 +55,10 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
             process.stdout.write('\r\x1b[2K');
           }
           const time = new Date().toLocaleTimeString();
-          const gzipBadge = event.compressed ? chalk.magenta(' [gzip]') : '';
+          const codecLabel = event.codec ?? 'gzip';
+          const compressBadge = event.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
           console.log(
-            `${chalk.green('✔')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} ← ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${gzipBadge}`,
+            `${chalk.green('✔')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} ← ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
           );
           renderActiveLine();
         } else {
@@ -97,7 +99,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       );
     }
     if (options.compress) {
-      console.log(`  ${chalk.bold('Compression:')} ${chalk.magenta('gzip enabled (streaming)')}`);
+      console.log(`  ${chalk.bold('Compression:')} ${chalk.magenta('zstd / gzip enabled (Node 24 native streaming)')}`);
     }
     if (options.tar && handle.scan.isDirectory) {
       console.log(`  ${chalk.bold('Tar stream:')}  ${chalk.cyan('enabled (single-request folder streaming)')}`);
