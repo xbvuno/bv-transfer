@@ -33,6 +33,15 @@ interface SelectedTarget {
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(1, Math.round(ms))}ms`;
+  const totalSeconds = ms / 1000;
+  if (totalSeconds < 60) return `${totalSeconds.toFixed(1)}s`;
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = Math.round(totalSeconds % 60);
+  return `${mins}m ${secs}s`;
+}
+
 function formatTotalProgressBar(receivedBytes: number, totalBytes: number): string {
   const pct = totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : 100;
   const bytesText = `(${formatBytes(receivedBytes)} / ${formatBytes(totalBytes)})`;
@@ -340,6 +349,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
   let skippedFiles = 0;
   let errorCount = 0;
   let totalBytes = 0;
+  const transferStartedAt = Date.now();
   const verifiedHashesBySession = new Map<string, Map<string, string>>();
 
   console.log();
@@ -566,16 +576,17 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
 
   console.log();
   const skipNote = skippedFiles > 0 ? `, ${skippedFiles} skipped` : '';
+  const elapsed = formatDuration(Date.now() - transferStartedAt);
   if (errorCount === 0) {
     console.log(
       chalk.green.bold(
-        `Done! Downloaded ${downloadedFiles} file(s) (${formatBytes(totalBytes)})${skipNote} into ${destDir}`,
+        `Done! Downloaded ${downloadedFiles} file(s) (${formatBytes(totalBytes)})${skipNote} in ${elapsed} into ${destDir}`,
       ),
     );
   } else {
     console.log(
       chalk.yellow.bold(
-        `Finished with ${errorCount} error(s): downloaded ${downloadedFiles} file(s) (${formatBytes(totalBytes)})${skipNote} into ${destDir}`,
+        `Finished with ${errorCount} error(s): downloaded ${downloadedFiles} file(s) (${formatBytes(totalBytes)})${skipNote} in ${elapsed} into ${destDir}`,
       ),
     );
   }
