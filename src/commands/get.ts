@@ -31,6 +31,19 @@ interface SelectedTarget {
   entry: SelectableEntry;
 }
 
+const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+function formatTotalProgressBar(receivedBytes: number, totalBytes: number): string {
+  const pct = totalBytes > 0 ? Math.min(100, Math.round((receivedBytes / totalBytes) * 100)) : 100;
+  const bytesText = `(${formatBytes(receivedBytes)} / ${formatBytes(totalBytes)})`;
+  const plainLabel = `[Total ${pct}% ${bytesText}]`;
+  const cols = Math.max(40, process.stdout.columns || 80);
+  const barWidth = Math.max(8, cols - plainLabel.length - 2);
+  const filled = Math.round((pct / 100) * barWidth);
+  const empty = Math.max(0, barWidth - filled);
+  return `${chalk.cyan.bold(`[Total ${pct}%`)} ${chalk.dim(`${bytesText}]`)} ${chalk.cyan('█'.repeat(filled))}${chalk.dim('░'.repeat(empty))}`;
+}
+
 async function fetchManifestInteractive(
   ip: string,
   port: number,
@@ -376,25 +389,47 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
 
     const taskKey = (host: DiscoveredHost, fileId: string) => `${host.ip}:${host.port}:${fileId}`;
 
-    const formatTotalBanner = () => {
-      let receivedTotal = 0;
+    const isTty = Boolean(process.stdout.isTTY);
+    let completedCount = 0;
+    let renderedBottomLines = 0;
+    let spinnerFrameIdx = 0;
+    let activeFileLine = `Downloading ${fileTasks.length} file(s) (concurrency: ${Math.min(concurrency, fileTasks.length)})...`;
+
+    const computeReceivedTotal = () => {
+      let sum = 0;
       for (const bytes of fileBytesMap.values()) {
-        receivedTotal += bytes;
+        sum += bytes;
       }
-      const totalPct =
-        totalTargetBytes > 0
-          ? Math.min(100, Math.round((receivedTotal / totalTargetBytes) * 100))
-          : 100;
-      return `${chalk.cyan.bold(`[Total ${totalPct}%`)} ${chalk.dim(`(${formatBytes(receivedTotal)} / ${formatBytes(totalTargetBytes)})]`)}`;
+      return Math.min(sum, totalTargetBytes);
     };
 
-    const dlSpinner = ora({
-      spinner: 'dots',
-      text: `${formatTotalBanner()} Downloading ${fileTasks.length} file(s) (concurrency: ${Math.min(concurrency, fileTasks.length)})...`,
-    }).start();
+    const clearBottomBlock = () => {
+      if (!isTty || renderedBottomLines === 0) return;
+      process.stdout.write(`\x1b[${renderedBottomLines}A\r\x1b[J`);
+      renderedBottomLines = 0;
+    };
 
-    let completedCount = 0;
+    const renderBottomBlock = () => {
+      if (!isTty) return;
+      clearBottomBlock();
+      const frame = SPINNER_FRAMES[spinnerFrameIdx % SPINNER_FRAMES.length]!;
+      const line1 = `${chalk.cyan(frame)} ${activeFileLine}`;
+      const line2 = formatTotalProgressBar(computeReceivedTotal(), totalTargetBytes);
+      process.stdout.write(`${line1}\n${line2}\n`);
+      renderedBottomLines = 2;
+    };
+
+    renderBottomBlock();
+    const spinTimer = isTty
+      ? setInterval(() => {
+          spinnerFrameIdx = (spinnerFrameIdx + 1) % SPINNER_FRAMES.length;
+          renderBottomBlock();
+        }, 80)
+      : null;
+
     let lastRenderTime = 0;
+
+    try {
 
     const { succeeded, failed } = await downloadFilesParallel(fileTasks, destDir, {
       concurrency,
@@ -406,7 +441,8 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         if (now - lastRenderTime >= 80) {
           lastRenderTime = now;
           const filePct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 100;
-          dlSpinner.text = `${formatTotalBanner()} Downloading ${chalk.bold(task.file.fileName)} ${chalk.yellow.bold(`${filePct}%`)} ${chalk.dim(`(${formatBytes(received)} / ${formatBytes(total)})`)}`;
+          activeFileLine = `Downloading ${chalk.bold(task.file.fileName)} ${chalk.yellow.bold(`${filePct}%`)} ${chalk.dim(`(${formatBytes(received)} / ${formatBytes(total)})`)}`;
+          renderBottomBlock();
         }
       },
       onFileComplete: (result) => {
@@ -427,12 +463,12 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
           }
         }
 
+        clearBottomBlock();
         if (result.skipped) {
           skippedFiles += 1;
-          dlSpinner.stopAndPersist({
-            symbol: chalk.yellow('↷'),
-            text: `${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(identical sha256 — use -o to force)')}`,
-          });
+          console.log(
+            `${chalk.yellow('↷')} ${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(identical sha256 — use -o to force)')}`,
+          );
         } else {
           downloadedFiles += 1;
           totalBytes += result.file.size;
@@ -440,32 +476,37 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
           if (result.verified) tags.push(chalk.green('sha256 ✓'));
           if (result.compressed) tags.push(chalk.magenta(result.codec ?? 'gzip'));
           const suffix = tags.length > 0 ? ` ${chalk.dim(`[${tags.join(', ')}]`)}` : '';
-          dlSpinner.stopAndPersist({
-            symbol: chalk.green('✓'),
-            text: `Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
-          });
+          console.log(
+            `${chalk.green('✓')} Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
+          );
         }
         if (completedCount < fileTasks.length) {
-          dlSpinner.start(`${formatTotalBanner()} Downloading ${completedCount}/${fileTasks.length} file(s)...`);
+          activeFileLine = `Downloading ${completedCount}/${fileTasks.length} file(s)...`;
+          renderBottomBlock();
         }
       },
       onFileError: (task, error) => {
         completedCount += 1;
         errorCount += 1;
-        dlSpinner.stopAndPersist({
-          symbol: chalk.red('×'),
-          text: chalk.red(`${task.file.fileName}: ${error.message}`),
-        });
+        clearBottomBlock();
+        console.log(`${chalk.red('×')} ${chalk.red(`${task.file.fileName}: ${error.message}`)}`);
         process.exitCode = 1;
         if (completedCount < fileTasks.length) {
-          dlSpinner.start(`${formatTotalBanner()} Downloading ${completedCount}/${fileTasks.length} file(s)...`);
+          activeFileLine = `Downloading ${completedCount}/${fileTasks.length} file(s)...`;
+          renderBottomBlock();
         }
       },
     });
 
-    dlSpinner.stop();
     void succeeded;
     void failed;
+    } finally {
+      if (spinTimer) clearInterval(spinTimer);
+      clearBottomBlock();
+    }
+
+    // Print final completed total bar
+    console.log(formatTotalProgressBar(computeReceivedTotal(), totalTargetBytes));
   }
 
   // 3. End-to-end cryptographic authenticity verification for every received folder (with or without tar)
