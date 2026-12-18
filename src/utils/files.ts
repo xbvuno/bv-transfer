@@ -27,6 +27,7 @@ export function scanPath(targetPath: string): ScanResult {
   const rootName = path.basename(resolvedRoot);
   const files: Record<string, FileMetadata> = {};
   const fileMap = new Map<string, IndexedFile>();
+  const emptyDirs: string[] = [];
   let totalSize = 0;
   let counter = 0;
 
@@ -52,6 +53,7 @@ export function scanPath(targetPath: string): ScanResult {
       isDirectory: false,
       files,
       fileMap,
+      emptyDirs,
       totalSize,
       fileCount: counter,
     };
@@ -65,20 +67,37 @@ export function scanPath(targetPath: string): ScanResult {
     const dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
     dirEntries.sort((a, b) => a.name.localeCompare(b.name));
 
+    let hasVisibleChildren = false;
+
     for (const entry of dirEntries) {
       const fullPath = path.join(currentDir, entry.name);
       if (entry.isDirectory()) {
+        hasVisibleChildren = true;
         walk(fullPath);
       } else if (entry.isFile()) {
+        hasVisibleChildren = true;
         const stat = fs.statSync(fullPath);
         const innerRel = toPosixRelative(path.relative(resolvedRoot, fullPath));
         const rel = rootName ? `${rootName}/${innerRel}` : innerRel;
         registerFile(fullPath, rel, stat.size);
       }
     }
+
+    if (!hasVisibleChildren) {
+      const innerRel = toPosixRelative(path.relative(resolvedRoot, currentDir));
+      const rel = innerRel
+        ? rootName
+          ? `${rootName}/${innerRel}`
+          : innerRel
+        : rootName;
+      if (rel) {
+        emptyDirs.push(rel);
+      }
+    }
   };
 
   walk(resolvedRoot);
+  emptyDirs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   return {
     rootPath: resolvedRoot,
@@ -86,17 +105,23 @@ export function scanPath(targetPath: string): ScanResult {
     isDirectory: true,
     files,
     fileMap,
+    emptyDirs,
     totalSize,
     fileCount: counter,
   };
 }
 
 /**
- * Groups flat LocalSend file records into top-level selectable files and folders.
+ * Groups flat LocalSend file records (and optional empty directories) into top-level
+ * selectable files and folders.
  * Example: "folder/a.txt" & "folder/sub/b.txt" collapse into a single "folder/" entry.
  */
-export function groupFilesIntoEntries(files: Record<string, FileMetadata>): SelectableEntry[] {
-  const folderMap = new Map<string, FileMetadata[]>();
+export function groupFilesIntoEntries(
+  files: Record<string, FileMetadata>,
+  emptyDirs: string[] = [],
+): SelectableEntry[] {
+  const folderFilesMap = new Map<string, FileMetadata[]>();
+  const folderEmptyDirsMap = new Map<string, string[]>();
   const topFiles: SelectableEntry[] = [];
 
   for (const file of Object.values(files)) {
@@ -110,31 +135,85 @@ export function groupFilesIntoEntries(files: Record<string, FileMetadata>): Sele
         totalSize: file.size,
         fileCount: 1,
         files: [file],
+        emptyDirs: [],
       });
     } else {
       const folderName = `${normalized.slice(0, slashIndex)}/`;
-      const existing = folderMap.get(folderName);
+      const existing = folderFilesMap.get(folderName);
       if (existing) {
         existing.push(file);
       } else {
-        folderMap.set(folderName, [file]);
+        folderFilesMap.set(folderName, [file]);
       }
     }
   }
 
-  const folderEntries: SelectableEntry[] = Array.from(folderMap.entries())
+  for (const dir of emptyDirs) {
+    const normalized = dir.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!normalized) continue;
+    const slashIndex = normalized.indexOf('/');
+    const topFolder = `${slashIndex === -1 ? normalized : normalized.slice(0, slashIndex)}/`;
+    if (!folderFilesMap.has(topFolder)) {
+      folderFilesMap.set(topFolder, []);
+    }
+    const existingDirs = folderEmptyDirsMap.get(topFolder);
+    if (existingDirs) {
+      existingDirs.push(normalized);
+    } else {
+      folderEmptyDirsMap.set(topFolder, [normalized]);
+    }
+  }
+
+  const folderEntries: SelectableEntry[] = Array.from(folderFilesMap.entries())
     .map(([name, folderFiles]) => ({
       kind: 'folder' as const,
       name,
       totalSize: folderFiles.reduce((sum, item) => sum + item.size, 0),
       fileCount: folderFiles.length,
       files: folderFiles.sort((a, b) => a.fileName.localeCompare(b.fileName)),
+      emptyDirs: (folderEmptyDirsMap.get(name) ?? []).sort((a, b) =>
+        a < b ? -1 : a > b ? 1 : 0,
+      ),
     }))
     .sort((a, b) => a.name.localeCompare(b.name));
 
   topFiles.sort((a, b) => a.name.localeCompare(b.name));
 
   return [...folderEntries, ...topFiles];
+}
+
+export interface CanonicalFileEntry {
+  fileName: string;
+  size: number;
+  sha256: string;
+}
+
+/**
+ * Computes a deterministic SHA-256 tree digest representing the exact authenticity
+ * and completeness of a folder (every file's POSIX path, byte size, SHA-256 hash,
+ * and every empty subdirectory).
+ */
+export function computeCanonicalFolderDigest(
+  fileEntries: CanonicalFileEntry[],
+  emptyDirs: string[] = [],
+): string {
+  const dirLines = [...emptyDirs]
+    .map((d) => d.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+$/, ''))
+    .filter((d) => d.length > 0)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .map((d) => `D:${d}`);
+
+  const fileLines = [...fileEntries]
+    .map((f) => ({
+      fileName: f.fileName.replace(/\\/g, '/').replace(/^\/+/, ''),
+      size: f.size,
+      sha256: f.sha256.toLowerCase(),
+    }))
+    .sort((a, b) => (a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0))
+    .map((f) => `F:${f.fileName}:${f.size}:${f.sha256}`);
+
+  const canonical = [...dirLines, ...fileLines].join('\n');
+  return crypto.createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
 /**

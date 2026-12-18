@@ -11,6 +11,7 @@ import {
   downloadFilesParallel,
   downloadFolderTar,
   fetchHostManifest,
+  verifyReceivedFolder,
 } from '../core/client.js';
 import { discoverHosts } from '../core/discovery.js';
 import type { DiscoveredHost, SelectableEntry } from '../types.js';
@@ -167,6 +168,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
   }
 
   const tarTargets: SelectedTarget[] = [];
+  const nonTarFolderTargets: SelectedTarget[] = [];
   const fileTasks: Array<{ host: DiscoveredHost; file: SelectableEntry['files'][number] }> = [];
 
   for (const target of selected) {
@@ -176,6 +178,9 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
     if (useTar) {
       tarTargets.push(target);
     } else {
+      if (target.entry.kind === 'folder') {
+        nonTarFolderTargets.push(target);
+      }
       for (const file of target.entry.files) {
         fileTasks.push({ host: target.host, file });
       }
@@ -186,6 +191,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
   let skippedFiles = 0;
   let errorCount = 0;
   let totalBytes = 0;
+  const verifiedHashesBySession = new Map<string, Map<string, string>>();
 
   console.log();
 
@@ -259,9 +265,19 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       onFileComplete: (result) => {
         completedCount += 1;
         // Mark full file size toward total progress (for both downloaded and skipped files)
-        const matchingTask = fileTasks.find((t) => t.file.id === result.file.id && t.file.fileName === result.file.fileName);
+        const matchingTask = fileTasks.find(
+          (t) => t.file.id === result.file.id && t.file.fileName === result.file.fileName,
+        );
         if (matchingTask) {
           fileBytesMap.set(taskKey(matchingTask.host, matchingTask.file.id), result.file.size);
+          if (result.verified && result.sha256) {
+            let map = verifiedHashesBySession.get(matchingTask.host.sessionId);
+            if (!map) {
+              map = new Map<string, string>();
+              verifiedHashesBySession.set(matchingTask.host.sessionId, map);
+            }
+            map.set(result.file.id, result.sha256);
+          }
         }
 
         if (result.skipped) {
@@ -303,6 +319,57 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
     dlSpinner.stop();
     void succeeded;
     void failed;
+  }
+
+  // 3. End-to-end cryptographic authenticity verification for every received folder (with or without --tar)
+  const foldersToVerify = [...tarTargets, ...nonTarFolderTargets];
+  for (const { host, entry } of foldersToVerify) {
+    const verifySpinner = ora(
+      `Verifying authenticity of folder ${chalk.blue.bold(entry.name)}...`,
+    ).start();
+    try {
+      const isTar = tarTargets.some((t) => t.host === host && t.entry === entry);
+      const verification = await verifyReceivedFolder(host, entry, destDir, {
+        // For --tar extractions, compute SHA-256 directly from disk for every extracted file
+        knownHashes: isTar ? undefined : verifiedHashesBySession.get(host.sessionId),
+        concurrency: options.concurrency,
+      });
+
+      if (verification.authentic) {
+        const emptyNote =
+          verification.emptyDirCount > 0 ? `, ${verification.emptyDirCount} empty dir(s)` : '';
+        verifySpinner.succeed(
+          `Folder ${chalk.green.bold(verification.folderName)} verified authentic ${chalk.dim(`(tree SHA-256: ${verification.localDigest.slice(0, 12)}… — ${verification.fileCount} file(s)${emptyNote})`)}`,
+        );
+      } else {
+        errorCount += 1;
+        process.exitCode = 1;
+        const reasons: string[] = [];
+        if (verification.missingFiles.length > 0) {
+          reasons.push(`${verification.missingFiles.length} missing file(s)`);
+        }
+        if (verification.mismatchedFiles.length > 0) {
+          reasons.push(`${verification.mismatchedFiles.length} corrupted/mismatched file(s)`);
+        }
+        if (verification.missingDirs.length > 0) {
+          reasons.push(`${verification.missingDirs.length} missing dir(s)`);
+        }
+        if (verification.leftoverPartFiles.length > 0) {
+          reasons.push(`${verification.leftoverPartFiles.length} leftover .bvpart file(s)`);
+        }
+        verifySpinner.fail(
+          chalk.red(
+            `Folder ${verification.folderName} authenticity check FAILED (${reasons.join(', ') || 'tree digest mismatch'}).`,
+          ),
+        );
+      }
+    } catch (err) {
+      verifySpinner.warn(
+        chalk.yellow(
+          `Could not verify folder digest for ${entry.name}: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+      );
+    }
   }
 
   console.log();

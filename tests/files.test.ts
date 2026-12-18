@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { FileMetadata } from '../src/types.js';
 import { shouldCompressFile } from '../src/utils/compression.js';
 import {
+  computeCanonicalFolderDigest,
   computeFileSha256,
   groupFilesIntoEntries,
   resolveConflictFreePath,
@@ -74,12 +75,31 @@ describe('files utilities', () => {
       });
     });
 
-    it('handles an empty directory cleanly', () => {
+    it('handles an empty directory cleanly and records it in emptyDirs', () => {
       const result = scanPath(tempDir);
+      const rootName = path.basename(tempDir);
       expect(result.isDirectory).toBe(true);
       expect(result.fileCount).toBe(0);
       expect(result.totalSize).toBe(0);
       expect(Object.keys(result.files)).toHaveLength(0);
+      expect(result.emptyDirs).toEqual([rootName]);
+
+      const entries = groupFilesIntoEntries(result.files, result.emptyDirs);
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({
+        kind: 'folder',
+        name: `${rootName}/`,
+        fileCount: 0,
+        emptyDirs: [rootName],
+      });
+    });
+
+    it('records nested empty subdirectories in emptyDirs', () => {
+      fs.writeFileSync(path.join(tempDir, 'a.txt'), 'hi');
+      fs.mkdirSync(path.join(tempDir, 'empty-child', 'deep-empty'), { recursive: true });
+      const result = scanPath(tempDir);
+      const rootName = path.basename(tempDir);
+      expect(result.emptyDirs).toEqual([`${rootName}/empty-child/deep-empty`]);
     });
   });
 
@@ -161,6 +181,45 @@ describe('files utilities', () => {
       expect(secondRename).toBe(path.join(tempDir, 'report (2).txt'));
 
       expect(resolveConflictFreePath(base, true)).toBe(base);
+    });
+  });
+
+  describe('computeCanonicalFolderDigest', () => {
+    it('is deterministic regardless of input order and detects any mutation', () => {
+      const d1 = computeCanonicalFolderDigest(
+        [
+          { fileName: 'dir/b.txt', size: 20, sha256: 'bbb' },
+          { fileName: 'dir/a.txt', size: 10, sha256: 'aaa' },
+        ],
+        ['dir/empty2', 'dir/empty1'],
+      );
+      const d2 = computeCanonicalFolderDigest(
+        [
+          { fileName: 'dir/a.txt', size: 10, sha256: 'AAA' },
+          { fileName: 'dir/b.txt', size: 20, sha256: 'BBB' },
+        ],
+        ['dir/empty1', 'dir/empty2'],
+      );
+      expect(d1).toBe(d2);
+      expect(d1).toMatch(/^[0-9a-f]{64}$/);
+
+      // Mutating a single hash, size, or empty dir changes the canonical digest
+      const mutatedHash = computeCanonicalFolderDigest(
+        [
+          { fileName: 'dir/a.txt', size: 10, sha256: 'ccc' },
+          { fileName: 'dir/b.txt', size: 20, sha256: 'bbb' },
+        ],
+        ['dir/empty1', 'dir/empty2'],
+      );
+      const missingEmptyDir = computeCanonicalFolderDigest(
+        [
+          { fileName: 'dir/a.txt', size: 10, sha256: 'aaa' },
+          { fileName: 'dir/b.txt', size: 20, sha256: 'bbb' },
+        ],
+        ['dir/empty1'],
+      );
+      expect(mutatedHash).not.toBe(d1);
+      expect(missingEmptyDir).not.toBe(d1);
     });
   });
 
