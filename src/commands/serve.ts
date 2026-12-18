@@ -57,6 +57,9 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       alias: options.alias,
       pin: options.pin,
       https: !options.http,
+      onScanProgress: (fileCount, totalSize) => {
+        spinner.text = `Scanning path... ${fileCount.toLocaleString()} file(s) (${formatBytes(totalSize)})`;
+      },
       onDownloadProgress: (event) => {
         if (event.done) {
           clearActiveBlock();
@@ -100,6 +103,11 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     console.log(
       `  ${chalk.bold('Contents:')}    ${handle.scan.fileCount} file(s), ${formatBytes(handle.scan.totalSize)}`,
     );
+    if (handle.scan.skippedCount > 0) {
+      console.log(
+        `  ${chalk.yellow(`${symbols.warning} Skipped:`)}   ${chalk.yellow(`${handle.scan.skippedCount} unreadable item(s) (permission denied)`)}`,
+      );
+    }
     if (handle.protocol === 'https') {
       console.log(
         `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}${symbols.ellipsis}`)}`,

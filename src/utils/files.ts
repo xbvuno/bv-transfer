@@ -14,8 +14,14 @@ function detectMimeType(filePath: string): string {
   return typeof detected === 'string' ? detected : 'application/octet-stream';
 }
 
+function isSkippableFsError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'ENOENT';
+}
+
 /**
- * Scans a file or directory into a LocalSend-compatible file manifest.
+ * Scans a file or directory synchronously into a LocalSend-compatible file manifest,
+ * gracefully skipping unreadable files/subdirectories (EPERM/EACCES/EBUSY).
  */
 export function scanPath(targetPath: string): ScanResult {
   const resolvedRoot = path.resolve(targetPath);
@@ -31,6 +37,7 @@ export function scanPath(targetPath: string): ScanResult {
   const emptyDirs: string[] = [];
   let totalSize = 0;
   let counter = 0;
+  let skippedCount = 0;
 
   const registerFile = (absolutePath: string, relativePosixName: string, size: number) => {
     counter += 1;
@@ -57,6 +64,7 @@ export function scanPath(targetPath: string): ScanResult {
       emptyDirs,
       totalSize,
       fileCount: counter,
+      skippedCount,
     };
   }
 
@@ -65,7 +73,17 @@ export function scanPath(targetPath: string): ScanResult {
   }
 
   const walk = (currentDir: string) => {
-    const dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = fs.readdirSync(currentDir, { withFileTypes: true });
+    } catch (err) {
+      if (isSkippableFsError(err)) {
+        skippedCount += 1;
+        return;
+      }
+      throw err;
+    }
+
     dirEntries.sort((a, b) => a.name.localeCompare(b.name));
 
     let hasVisibleChildren = false;
@@ -76,11 +94,19 @@ export function scanPath(targetPath: string): ScanResult {
         hasVisibleChildren = true;
         walk(fullPath);
       } else if (entry.isFile()) {
-        hasVisibleChildren = true;
-        const stat = fs.statSync(fullPath);
-        const innerRel = toPosixRelative(path.relative(resolvedRoot, fullPath));
-        const rel = rootName ? `${rootName}/${innerRel}` : innerRel;
-        registerFile(fullPath, rel, stat.size);
+        try {
+          const stat = fs.statSync(fullPath);
+          hasVisibleChildren = true;
+          const innerRel = toPosixRelative(path.relative(resolvedRoot, fullPath));
+          const rel = rootName ? `${rootName}/${innerRel}` : innerRel;
+          registerFile(fullPath, rel, stat.size);
+        } catch (err) {
+          if (isSkippableFsError(err)) {
+            skippedCount += 1;
+            continue;
+          }
+          throw err;
+        }
       }
     }
 
@@ -109,6 +135,140 @@ export function scanPath(targetPath: string): ScanResult {
     emptyDirs,
     totalSize,
     fileCount: counter,
+    skippedCount,
+  };
+}
+
+/**
+ * Asynchronous version of `scanPath` that keeps the event loop / CLI spinner responsive
+ * on huge directory trees and gracefully skips unreadable entries (EPERM/EACCES/EBUSY).
+ */
+export async function scanPathAsync(
+  targetPath: string,
+  onProgress?: (fileCount: number, totalSize: number) => void,
+): Promise<ScanResult> {
+  const resolvedRoot = path.resolve(targetPath);
+
+  if (!fs.existsSync(resolvedRoot)) {
+    throw new Error(`Path does not exist: ${resolvedRoot}`);
+  }
+
+  const rootStat = await fs.promises.stat(resolvedRoot);
+  const rootName = path.basename(resolvedRoot);
+  const files: Record<string, FileMetadata> = {};
+  const fileMap = new Map<string, IndexedFile>();
+  const emptyDirs: string[] = [];
+  let totalSize = 0;
+  let counter = 0;
+  let skippedCount = 0;
+  let lastProgressEmit = 0;
+
+  const registerFile = (absolutePath: string, relativePosixName: string, size: number) => {
+    counter += 1;
+    const id = `f${counter}`;
+    const metadata: FileMetadata = {
+      id,
+      fileName: relativePosixName,
+      size,
+      fileType: detectMimeType(absolutePath),
+    };
+    files[id] = metadata;
+    fileMap.set(id, { metadata, absolutePath });
+    totalSize += size;
+
+    if (onProgress) {
+      const now = Date.now();
+      if (now - lastProgressEmit >= 120) {
+        lastProgressEmit = now;
+        onProgress(counter, totalSize);
+      }
+    }
+  };
+
+  if (rootStat.isFile()) {
+    registerFile(resolvedRoot, rootName, rootStat.size);
+    return {
+      rootPath: resolvedRoot,
+      rootName,
+      isDirectory: false,
+      files,
+      fileMap,
+      emptyDirs,
+      totalSize,
+      fileCount: counter,
+      skippedCount,
+    };
+  }
+
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Unsupported file type at path: ${resolvedRoot}`);
+  }
+
+  const walk = async (currentDir: string): Promise<void> => {
+    let dirEntries: fs.Dirent[];
+    try {
+      dirEntries = await fs.promises.readdir(currentDir, { withFileTypes: true });
+    } catch (err) {
+      if (isSkippableFsError(err)) {
+        skippedCount += 1;
+        return;
+      }
+      throw err;
+    }
+
+    dirEntries.sort((a, b) => a.name.localeCompare(b.name));
+
+    let hasVisibleChildren = false;
+
+    for (const entry of dirEntries) {
+      const fullPath = path.join(currentDir, entry.name);
+      if (entry.isDirectory()) {
+        hasVisibleChildren = true;
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        try {
+          const stat = await fs.promises.stat(fullPath);
+          hasVisibleChildren = true;
+          const innerRel = toPosixRelative(path.relative(resolvedRoot, fullPath));
+          const rel = rootName ? `${rootName}/${innerRel}` : innerRel;
+          registerFile(fullPath, rel, stat.size);
+        } catch (err) {
+          if (isSkippableFsError(err)) {
+            skippedCount += 1;
+            continue;
+          }
+          throw err;
+        }
+      }
+    }
+
+    if (!hasVisibleChildren) {
+      const innerRel = toPosixRelative(path.relative(resolvedRoot, currentDir));
+      const rel = innerRel
+        ? rootName
+          ? `${rootName}/${innerRel}`
+          : innerRel
+        : rootName;
+      if (rel) {
+        emptyDirs.push(rel);
+      }
+    }
+  };
+
+  await walk(resolvedRoot);
+  emptyDirs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  onProgress?.(counter, totalSize);
+
+  return {
+    rootPath: resolvedRoot,
+    rootName,
+    isDirectory: true,
+    files,
+    fileMap,
+    emptyDirs,
+    totalSize,
+    fileCount: counter,
+    skippedCount,
   };
 }
 

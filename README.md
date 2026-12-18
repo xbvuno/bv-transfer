@@ -17,7 +17,7 @@ Share any file or folder over your local Wi-Fi/Ethernet network directly from th
 
 ## Features
 
-- **Zero-config LAN Discovery** — Uses LocalSend v2-inspired UDP Multicast (`224.0.0.167`) on dedicated port **`6686`** (`B`=66, `V`=86 in ASCII).
+- **3-Layer LAN Discovery** — Per-interface UDP Multicast (`224.0.0.167:6686`), UDP Subnet Broadcast (`192.168.x.255`), and automatic fast `/24` HTTPS/HTTP subnet fallback for routers that filter UDP between Wi-Fi and Ethernet.
 - **Files & Nested Folders** — Serve a single file or an entire directory tree; downloading a folder reconstructs its structure cleanly on disk.
 - **Multi-Session Ready** — Run multiple `bv-transfer -s` terminals on the same machine simultaneously; ports auto-increment (`6686`, `6687`, …) while sharing UDP discovery.
 - **Dynamic Interactive Selector** — Browse all discovered hosts grouped by `ip:port` using arrow keys, toggle multiple files/folders with `Space`, and press `Enter` to download.

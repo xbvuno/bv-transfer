@@ -12,6 +12,7 @@ import {
   resolveConflictFreePath,
   resolveSafeDestination,
   scanPath,
+  scanPathAsync,
 } from '../src/utils/files.js';
 
 describe('files utilities', () => {
@@ -100,6 +101,22 @@ describe('files utilities', () => {
       const result = scanPath(tempDir);
       const rootName = path.basename(tempDir);
       expect(result.emptyDirs).toEqual([`${rootName}/empty-child/deep-empty`]);
+    });
+
+    it('scanPathAsync scans nested trees asynchronously and invokes progress callback', async () => {
+      fs.writeFileSync(path.join(tempDir, 'one.txt'), 'hello');
+      fs.mkdirSync(path.join(tempDir, 'nested'), { recursive: true });
+      fs.writeFileSync(path.join(tempDir, 'nested', 'two.txt'), 'world!');
+
+      let lastCount = 0;
+      const result = await scanPathAsync(tempDir, (count) => {
+        lastCount = count;
+      });
+
+      expect(result.fileCount).toBe(2);
+      expect(result.skippedCount).toBe(0);
+      expect(result.totalSize).toBe(11);
+      expect(lastCount).toBe(2);
     });
   });
 

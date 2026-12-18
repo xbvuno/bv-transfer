@@ -41,6 +41,68 @@ export function getLocalIPv4Addresses(
   });
 }
 
+function ipv4ToInt(ip: string): number {
+  const parts = ip.split('.').map(Number);
+  return (
+    (((parts[0] ?? 0) << 24) |
+      ((parts[1] ?? 0) << 16) |
+      ((parts[2] ?? 0) << 8) |
+      (parts[3] ?? 0)) >>>
+    0
+  );
+}
+
+function intToIpv4(num: number): string {
+  return [(num >>> 24) & 255, (num >>> 16) & 255, (num >>> 8) & 255, num & 255].join('.');
+}
+
+/**
+ * Returns directed UDP broadcast addresses (e.g. "192.168.1.255") for all non-internal IPv4 interfaces.
+ */
+export function getLocalSubnetBroadcasts(
+  networkInterfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
+): string[] {
+  const broadcasts: string[] = [];
+
+  for (const entries of Object.values(networkInterfaces)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal && info.address && info.netmask) {
+        const ipInt = ipv4ToInt(info.address);
+        const maskInt = ipv4ToInt(info.netmask);
+        const broadcast = intToIpv4((ipInt | (~maskInt >>> 0)) >>> 0);
+        if (!broadcasts.includes(broadcast)) {
+          broadcasts.push(broadcast);
+        }
+      }
+    }
+  }
+
+  return broadcasts;
+}
+
+/**
+ * Returns unique `/24` IPv4 prefixes (e.g. "192.168.1") sorted with private LAN subnets first.
+ */
+export function getLocalSubnetPrefixes24(
+  networkInterfaces: NodeJS.Dict<os.NetworkInterfaceInfo[]> = os.networkInterfaces(),
+): string[] {
+  const addresses = getLocalIPv4Addresses(networkInterfaces);
+  const prefixes: string[] = [];
+
+  for (const ip of addresses) {
+    const parts = ip.split('.');
+    if (parts.length === 4) {
+      const prefix = `${parts[0]}.${parts[1]}.${parts[2]}`;
+      if (!prefixes.includes(prefix)) {
+        prefixes.push(prefix);
+      }
+    }
+  }
+
+  return prefixes;
+}
+
 /**
  * Parses an address in the form `host` or `host:port`.
  * Defaults the port to `DEFAULT_PORT` (6686) when omitted.

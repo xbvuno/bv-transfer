@@ -95,6 +95,7 @@ describe('discovery', () => {
         const peers = await discoverHosts({
           timeoutMs: 600,
           multicastPort: testUdpPort,
+          enableSubnetFallback: false,
         });
 
         const discoveredPorts = peers.map((p) => p.port).sort((a, b) => a - b);
