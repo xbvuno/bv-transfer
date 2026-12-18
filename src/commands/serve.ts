@@ -1,6 +1,5 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { DEFAULT_PORT } from '../constants.js';
 import { startShareServer } from '../core/server.js';
 import type { DownloadProgressEvent } from '../types.js';
 import { groupFilesIntoEntries } from '../utils/files.js';
@@ -16,7 +15,10 @@ export interface RunServeCommandOptions {
 }
 
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
-  const spinner = ora('Scanning path and starting share server...').start();
+  const spinner = ora({
+    spinner: 'line',
+    text: 'Scanning path and starting share server...',
+  }).start();
 
   const activeTransfers = new Map<string, DownloadProgressEvent>();
   const isTty = Boolean(process.stdout.isTTY);
@@ -32,7 +34,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     const extra = entries.length > 1 ? chalk.dim(` (+${entries.length - 1} active)`) : '';
     const codecLabel = primary.codec ?? 'gzip';
     const compressBadge = primary.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
-    const line = `${chalk.cyan('↑')} ${chalk.cyan(primary.clientIp)} ← ${chalk.bold(primary.fileName)} ${chalk.yellow.bold(`${primary.percent}%`)} ${chalk.dim(`(${formatBytes(primary.sentBytes)} / ${formatBytes(primary.totalBytes)})`)}${compressBadge}${extra}`;
+    const line = `${chalk.cyan('^')} ${chalk.cyan(primary.clientIp)} <- ${chalk.bold(primary.fileName)} ${chalk.yellow.bold(`${primary.percent}%`)} ${chalk.dim(`(${formatBytes(primary.sentBytes)} / ${formatBytes(primary.totalBytes)})`)}${compressBadge}${extra}`;
     process.stdout.write(`\r\x1b[2K${line}`);
   };
 
@@ -54,7 +56,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
           const codecLabel = event.codec ?? 'gzip';
           const compressBadge = event.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
           console.log(
-            `${chalk.green('✔')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} ← ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
+            `${chalk.green('+')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} <- ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
           );
           renderActiveLine();
         } else {
@@ -64,11 +66,11 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       },
     });
 
-    spinner.succeed(chalk.green('Share server is live on the local network!'));
+    spinner.stop();
+    console.log(chalk.green.bold('Share server is live on the local network'));
 
     const addresses = getLocalIPv4Addresses();
-    const primaryIp = addresses[0] ?? '127.0.0.1';
-    const entries = groupFilesIntoEntries(handle.scan.files);
+    const entries = groupFilesIntoEntries(handle.scan.files, handle.scan.emptyDirs);
     const scheme = handle.protocol;
 
     console.log();
@@ -91,7 +93,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     );
     if (handle.protocol === 'https') {
       console.log(
-        `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}…`)}`,
+        `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}...`)}`,
       );
     }
     if (options.pin) {
@@ -114,13 +116,9 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       }
     }
 
-    const fromTarget =
-      handle.port === DEFAULT_PORT ? primaryIp : `${primaryIp}:${handle.port}`;
     console.log();
     console.log(
-      chalk.dim(
-        `  Receive on another device: bv-transfer -g   or   bv-transfer -g -f ${fromTarget}`,
-      ),
+      `  ${chalk.dim('Receive on another device:')} ${chalk.yellow.bold('bv-transfer -g')}`,
     );
     console.log(chalk.dim('  Press Ctrl+C to stop serving.\n'));
 
@@ -133,7 +131,10 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     process.once('SIGINT', () => void shutdown());
     process.once('SIGTERM', () => void shutdown());
   } catch (err) {
-    spinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
+    spinner.stopAndPersist({
+      symbol: chalk.red('x'),
+      text: chalk.red(err instanceof Error ? err.message : String(err)),
+    });
     process.exitCode = 1;
   }
 }

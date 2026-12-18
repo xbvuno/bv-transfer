@@ -103,7 +103,10 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       return;
     }
 
-    const spinner = ora(`Connecting to ${parsed.host}:${parsed.port}...`).start();
+    const spinner = ora({
+      spinner: 'line',
+      text: `Connecting to ${parsed.host}:${parsed.port}...`,
+    }).start();
     try {
       const host = await fetchManifestInteractive(
         parsed.host,
@@ -119,22 +122,32 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         return;
       }
       hosts.push(host);
-      spinner.succeed(
-        `Connected to ${chalk.cyan(`${host.protocol}://${host.ip}:${host.port}`)} (${host.info.alias})`,
-      );
+      spinner.stopAndPersist({
+        symbol: chalk.green('+'),
+        text: `Connected to ${chalk.cyan(`${host.protocol}://${host.ip}:${host.port}`)} (${host.info.alias})`,
+      });
     } catch (err) {
-      spinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
+      spinner.stopAndPersist({
+        symbol: chalk.red('x'),
+        text: chalk.red(err instanceof Error ? err.message : String(err)),
+      });
       process.exitCode = 1;
       return;
     }
   } else {
     const timeoutMs = options.timeout ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
-    const spinner = ora(`Scanning local network for hosts (${timeoutMs}ms)...`).start();
+    const spinner = ora({
+      spinner: 'line',
+      text: `Scanning local network for hosts (${timeoutMs}ms)...`,
+    }).start();
 
     try {
       const peers = await discoverHosts({ timeoutMs });
       if (peers.length === 0) {
-        spinner.warn(chalk.yellow('No active hosts found on the local network.'));
+        spinner.stopAndPersist({
+          symbol: chalk.yellow('!'),
+          text: chalk.yellow('No active hosts found on the local network.'),
+        });
         console.log(
           chalk.dim(
             '  Tip: Make sure another device is running "bv-transfer -s <path>", or specify a host directly with "-f <ip>".',
@@ -187,18 +200,25 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       }
 
       if (hosts.length === 0) {
-        spinner.fail(
-          chalk.red(
-            'Discovered host(s), but could not retrieve file lists (check firewall or --pin).',
+        spinner.stopAndPersist({
+          symbol: chalk.red('x'),
+          text: chalk.red(
+            'Discovered host(s), but could not retrieve file lists (check firewall or PIN).',
           ),
-        );
+        });
         process.exitCode = 1;
         return;
       }
 
-      spinner.succeed(`Discovered ${hosts.length} host(s) on the network.`);
+      spinner.stopAndPersist({
+        symbol: chalk.green('+'),
+        text: `Discovered ${hosts.length} host(s) on the network.`,
+      });
     } catch (err) {
-      spinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
+      spinner.stopAndPersist({
+        symbol: chalk.red('x'),
+        text: chalk.red(err instanceof Error ? err.message : String(err)),
+      });
       process.exitCode = 1;
       return;
     }
@@ -242,6 +262,13 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       choices,
       pageSize: 15,
       loop: false,
+      theme: {
+        icon: {
+          checked: chalk.green('[x]'),
+          unchecked: '[ ]',
+          cursor: chalk.cyan('>'),
+        },
+      },
       validate: (items) =>
         items.length > 0 ? true : 'Select at least one file or folder using Space, then press Enter.',
     });
@@ -304,11 +331,12 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
 
   console.log();
 
-  // 1. Stream folders via tar when --tar is enabled
+  // 1. Stream folders via tar when selected interactively
   for (const { host, entry } of tarTargets) {
-    const tarSpinner = ora(
-      `Streaming ${chalk.blue.bold(entry.name)} via tar ${chalk.dim(`(${entry.fileCount} files, ${formatBytes(entry.totalSize)})`)}...`,
-    ).start();
+    const tarSpinner = ora({
+      spinner: 'line',
+      text: `Streaming ${chalk.blue.bold(entry.name)} via tar ${chalk.dim(`(${entry.fileCount} files, ${formatBytes(entry.totalSize)})`)}...`,
+    }).start();
     try {
       const result = await downloadFolderTar(host, entry, destDir, {
         compress: useCompress,
@@ -326,13 +354,17 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
           : result.codec === 'gzip'
             ? chalk.magenta('tar.gz')
             : chalk.cyan('tar');
-      tarSpinner.succeed(
-        `Extracted ${chalk.green(entry.name)} ${chalk.dim(`(${result.fileCount} files, ${formatBytes(result.totalSize)}) [${modeTag}]`)}`,
-      );
+      tarSpinner.stopAndPersist({
+        symbol: chalk.green('+'),
+        text: `Extracted ${chalk.green(entry.name)} ${chalk.dim(`(${result.fileCount} files, ${formatBytes(result.totalSize)}) [${modeTag}]`)}`,
+      });
     } catch (err) {
       errorCount += 1;
       process.exitCode = 1;
-      tarSpinner.fail(chalk.red(err instanceof Error ? err.message : String(err)));
+      tarSpinner.stopAndPersist({
+        symbol: chalk.red('x'),
+        text: chalk.red(err instanceof Error ? err.message : String(err)),
+      });
     }
   }
 
@@ -356,9 +388,10 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       return `${chalk.cyan.bold(`[Total ${totalPct}%`)} ${chalk.dim(`(${formatBytes(receivedTotal)} / ${formatBytes(totalTargetBytes)})]`)}`;
     };
 
-    const dlSpinner = ora(
-      `${formatTotalBanner()} Downloading ${fileTasks.length} file(s) (concurrency: ${Math.min(concurrency, fileTasks.length)})...`,
-    ).start();
+    const dlSpinner = ora({
+      spinner: 'line',
+      text: `${formatTotalBanner()} Downloading ${fileTasks.length} file(s) (concurrency: ${Math.min(concurrency, fileTasks.length)})...`,
+    }).start();
 
     let completedCount = 0;
     let lastRenderTime = 0;
@@ -397,18 +430,18 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         if (result.skipped) {
           skippedFiles += 1;
           dlSpinner.stopAndPersist({
-            symbol: chalk.yellow('↷'),
-            text: `${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(identical sha256 — use -o to force)')}`,
+            symbol: chalk.yellow('~'),
+            text: `${chalk.yellow('Skipped')} ${result.file.fileName} ${chalk.dim('(identical sha256 - use -o to force)')}`,
           });
         } else {
           downloadedFiles += 1;
           totalBytes += result.file.size;
           const tags: string[] = [];
-          if (result.verified) tags.push(chalk.green('sha256 ✓'));
+          if (result.verified) tags.push(chalk.green('sha256 ok'));
           if (result.compressed) tags.push(chalk.magenta(result.codec ?? 'gzip'));
           const suffix = tags.length > 0 ? ` ${chalk.dim(`[${tags.join(', ')}]`)}` : '';
           dlSpinner.stopAndPersist({
-            symbol: chalk.green('✔'),
+            symbol: chalk.green('+'),
             text: `Downloaded ${chalk.green(result.file.fileName)} ${chalk.dim(`(${formatBytes(result.file.size)})`)}${suffix}`,
           });
         }
@@ -420,7 +453,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         completedCount += 1;
         errorCount += 1;
         dlSpinner.stopAndPersist({
-          symbol: chalk.red('✖'),
+          symbol: chalk.red('x'),
           text: chalk.red(`${task.file.fileName}: ${error.message}`),
         });
         process.exitCode = 1;
@@ -435,16 +468,17 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
     void failed;
   }
 
-  // 3. End-to-end cryptographic authenticity verification for every received folder (with or without --tar)
+  // 3. End-to-end cryptographic authenticity verification for every received folder (with or without tar)
   const foldersToVerify = [...tarTargets, ...nonTarFolderTargets];
   for (const { host, entry } of foldersToVerify) {
-    const verifySpinner = ora(
-      `Verifying authenticity of folder ${chalk.blue.bold(entry.name)}...`,
-    ).start();
+    const verifySpinner = ora({
+      spinner: 'line',
+      text: `Verifying authenticity of folder ${chalk.blue.bold(entry.name)}...`,
+    }).start();
     try {
       const isTar = tarTargets.some((t) => t.host === host && t.entry === entry);
       const verification = await verifyReceivedFolder(host, entry, destDir, {
-        // For --tar extractions, compute SHA-256 directly from disk for every extracted file
+        // For tar extractions, compute SHA-256 directly from disk for every extracted file
         knownHashes: isTar ? undefined : verifiedHashesBySession.get(host.sessionId),
         concurrency: options.concurrency,
       });
@@ -452,9 +486,10 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       if (verification.authentic) {
         const emptyNote =
           verification.emptyDirCount > 0 ? `, ${verification.emptyDirCount} empty dir(s)` : '';
-        verifySpinner.succeed(
-          `Folder ${chalk.green.bold(verification.folderName)} verified authentic ${chalk.dim(`(tree SHA-256: ${verification.localDigest.slice(0, 12)}… — ${verification.fileCount} file(s)${emptyNote})`)}`,
-        );
+        verifySpinner.stopAndPersist({
+          symbol: chalk.green('+'),
+          text: `Folder ${chalk.green.bold(verification.folderName)} verified authentic ${chalk.dim(`(tree SHA-256: ${verification.localDigest.slice(0, 12)}... - ${verification.fileCount} file(s)${emptyNote})`)}`,
+        });
       } else {
         errorCount += 1;
         process.exitCode = 1;
@@ -471,18 +506,20 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         if (verification.leftoverPartFiles.length > 0) {
           reasons.push(`${verification.leftoverPartFiles.length} leftover .bvpart file(s)`);
         }
-        verifySpinner.fail(
-          chalk.red(
+        verifySpinner.stopAndPersist({
+          symbol: chalk.red('x'),
+          text: chalk.red(
             `Folder ${verification.folderName} authenticity check FAILED (${reasons.join(', ') || 'tree digest mismatch'}).`,
           ),
-        );
+        });
       }
     } catch (err) {
-      verifySpinner.warn(
-        chalk.yellow(
+      verifySpinner.stopAndPersist({
+        symbol: chalk.yellow('!'),
+        text: chalk.yellow(
           `Could not verify folder digest for ${entry.name}: ${err instanceof Error ? err.message : String(err)}`,
         ),
-      );
+      });
     }
   }
 
