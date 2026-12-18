@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/xbvuno/bv-transfer/actions/workflows/ci.yml/badge.svg)](https://github.com/xbvuno/bv-transfer/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/bv-transfer.svg)](https://www.npmjs.com/package/bv-transfer)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
 </div>
