@@ -211,7 +211,12 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       });
       downloadedFiles += result.fileCount;
       totalBytes += result.totalSize;
-      const modeTag = result.compressed ? chalk.magenta('tar.gz') : chalk.cyan('tar');
+      const modeTag =
+        result.codec === 'zstd'
+          ? chalk.magenta('tar.zst')
+          : result.codec === 'gzip'
+            ? chalk.magenta('tar.gz')
+            : chalk.cyan('tar');
       tarSpinner.succeed(
         `Extracted ${chalk.green(entry.name)} ${chalk.dim(`(${result.fileCount} files, ${formatBytes(result.totalSize)}) [${modeTag}]`)}`,
       );
@@ -291,7 +296,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
           totalBytes += result.file.size;
           const tags: string[] = [];
           if (result.verified) tags.push(chalk.green('sha256 ✓'));
-          if (result.compressed) tags.push(chalk.magenta('gzip'));
+          if (result.compressed) tags.push(chalk.magenta(result.codec ?? 'gzip'));
           const suffix = tags.length > 0 ? ` ${chalk.dim(`[${tags.join(', ')}]`)}` : '';
           dlSpinner.stopAndPersist({
             symbol: chalk.green('✔'),

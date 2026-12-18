@@ -101,6 +101,7 @@ describe('end-to-end client <-> server file transfer', () => {
 
     const logRes = await downloadFile(host, logFile, destDir, { compress: true });
     expect(logRes.compressed).toBe(true);
+    expect(logRes.codec).toBe('zstd');
     expect(logRes.verified).toBe(true);
     expect(fs.readFileSync(logRes.savedPath, 'utf8')).toBe(bigText);
 
@@ -180,9 +181,10 @@ describe('end-to-end client <-> server file transfer', () => {
     const rootName = path.basename(sourceDir);
     const entry = host.entries[0]!;
 
-    // First streaming tar.gz extraction
+    // First streaming tar.zst extraction
     const tarRes = await downloadFolderTar(host, entry, destDir, { compress: true });
     expect(tarRes.compressed).toBe(true);
+    expect(tarRes.codec).toBe('zstd');
     expect(tarRes.fileCount).toBe(2);
     const extractedA = path.join(destDir, rootName, 'a.txt');
     const extractedB = path.join(destDir, rootName, 'sub', 'b.txt');

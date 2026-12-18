@@ -96,11 +96,14 @@ export interface ServeOptions {
   onDownloadProgress?: (event: DownloadProgressEvent) => void;
 }
 
+export type CompressionCodec = 'zstd' | 'gzip';
+
 export interface DownloadEvent {
   clientIp: string;
   fileName: string;
   size: number;
   compressed?: boolean;
+  codec?: CompressionCodec;
 }
 
 export interface DownloadProgressEvent {
@@ -111,6 +114,7 @@ export interface DownloadProgressEvent {
   totalBytes: number;
   percent: number;
   compressed?: boolean;
+  codec?: CompressionCodec;
   done: boolean;
 }
 

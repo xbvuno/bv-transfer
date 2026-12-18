@@ -6,13 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
-import zlib from 'node:zlib';
 import * as tar from 'tar';
 import {
   DEFAULT_CONCURRENCY,
   DEFAULT_PORT,
   MAX_PORT_ATTEMPTS,
   PROTOCOL_VERSION,
+  STREAM_HIGH_WATER_MARK,
 } from '../constants.js';
 import type {
   DeviceInfo,
@@ -21,7 +21,11 @@ import type {
   ScanResult,
   ServeOptions,
 } from '../types.js';
-import { shouldCompressFile } from '../utils/compression.js';
+import {
+  createCompressStream,
+  negotiateCompression,
+  shouldCompressFile,
+} from '../utils/compression.js';
 import { computeCanonicalFolderDigest, computeFileSha256, scanPath } from '../utils/files.js';
 import { generateSelfSignedCert } from '../utils/tls.js';
 import { MulticastResponder } from './discovery.js';
@@ -323,18 +327,28 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           return;
         }
 
-        const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase();
-        const willCompress = acceptEncoding.includes('gzip');
-        const archiveName = willCompress ? `${scan.rootName}.tar.gz` : `${scan.rootName}.tar`;
+        const codec = negotiateCompression(
+          typeof req.headers['accept-encoding'] === 'string'
+            ? req.headers['accept-encoding']
+            : undefined,
+        );
+        const willCompress = codec !== null;
+        const archiveExt = codec === 'zstd' ? '.tar.zst' : codec === 'gzip' ? '.tar.gz' : '.tar';
+        const archiveName = `${scan.rootName}${archiveExt}`;
         const encodedArchiveName = encodeURIComponent(archiveName);
 
         const headers: http.OutgoingHttpHeaders = {
-          'Content-Type': willCompress ? 'application/gzip' : 'application/x-tar',
+          'Content-Type':
+            codec === 'zstd'
+              ? 'application/zstd'
+              : codec === 'gzip'
+                ? 'application/gzip'
+                : 'application/x-tar',
           'Content-Disposition': `attachment; filename*=UTF-8''${encodedArchiveName}`,
           'X-Original-Size': String(scan.totalSize),
         };
-        if (willCompress) {
-          headers['Content-Encoding'] = 'gzip';
+        if (codec) {
+          headers['Content-Encoding'] = codec;
         }
 
         res.writeHead(200, headers);
@@ -343,7 +357,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           {
             cwd: path.dirname(scan.rootPath),
             portable: true,
-            gzip: willCompress,
+            gzip: false,
           },
           [scan.rootName],
         );
@@ -371,6 +385,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           totalBytes,
           percent: 0,
           compressed: willCompress,
+          codec: codec ?? undefined,
           done: false,
         });
 
@@ -389,6 +404,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
               totalBytes,
               percent,
               compressed: willCompress,
+              codec: codec ?? undefined,
               done: false,
             });
           }
@@ -403,6 +419,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
             totalBytes,
             percent: 100,
             compressed: willCompress,
+            codec: codec ?? undefined,
             done: true,
           });
           options.onDownload?.({
@@ -410,10 +427,17 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
             fileName: `${scan.rootName}/ (tar)`,
             size: scan.totalSize,
             compressed: willCompress,
+            codec: codec ?? undefined,
           });
         });
 
-        nodeTarStream.pipe(res);
+        if (codec) {
+          const compressor = createCompressStream(codec);
+          compressor.on('error', () => res.destroy());
+          nodeTarStream.pipe(compressor).pipe(res);
+        } else {
+          nodeTarStream.pipe(res);
+        }
         return;
       }
 
@@ -459,15 +483,21 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           return;
         }
 
-        const acceptEncoding = String(req.headers['accept-encoding'] ?? '').toLowerCase();
-        const clientAcceptsGzip = acceptEncoding.includes('gzip');
-        const willCompress =
-          clientAcceptsGzip &&
+        const negotiatedCodec = negotiateCompression(
+          typeof req.headers['accept-encoding'] === 'string'
+            ? req.headers['accept-encoding']
+            : undefined,
+        );
+        const codec =
+          negotiatedCodec &&
           shouldCompressFile(
             indexed.metadata.fileName,
             indexed.metadata.fileType,
             indexed.metadata.size,
-          );
+          )
+            ? negotiatedCodec
+            : null;
+        const willCompress = codec !== null;
 
         const headers: http.OutgoingHttpHeaders = {
           'Content-Type': indexed.metadata.fileType || 'application/octet-stream',
@@ -476,8 +506,8 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           'X-Original-Size': String(indexed.metadata.size),
         };
 
-        if (willCompress) {
-          headers['Content-Encoding'] = 'gzip';
+        if (codec) {
+          headers['Content-Encoding'] = codec;
         } else {
           headers['Content-Length'] = indexed.metadata.size;
         }
@@ -498,10 +528,13 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
           totalBytes,
           percent: 0,
           compressed: willCompress,
+          codec: codec ?? undefined,
           done: false,
         });
 
-        const fileStream = fs.createReadStream(indexed.absolutePath);
+        const fileStream = fs.createReadStream(indexed.absolutePath, {
+          highWaterMark: STREAM_HIGH_WATER_MARK,
+        });
         fileStream.on('data', (chunk: Buffer | string) => {
           sentBytes += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
           const now = Date.now();
@@ -517,6 +550,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
               totalBytes,
               percent,
               compressed: willCompress,
+              codec: codec ?? undefined,
               done: false,
             });
           }
@@ -538,6 +572,7 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
             totalBytes,
             percent: 100,
             compressed: willCompress,
+            codec: codec ?? undefined,
             done: true,
           });
           options.onDownload?.({
@@ -545,13 +580,14 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
             fileName: indexed.metadata.fileName,
             size: indexed.metadata.size,
             compressed: willCompress,
+            codec: codec ?? undefined,
           });
         });
 
-        if (willCompress) {
-          const gzip = zlib.createGzip({ level: zlib.constants.Z_DEFAULT_COMPRESSION });
-          gzip.on('error', () => res.destroy());
-          fileStream.pipe(gzip).pipe(res);
+        if (codec) {
+          const compressor = createCompressStream(codec);
+          compressor.on('error', () => res.destroy());
+          fileStream.pipe(compressor).pipe(res);
         } else {
           fileStream.pipe(res);
         }
@@ -569,6 +605,13 @@ export async function startShareServer(options: ServeOptions): Promise<ShareServ
   const server: http.Server | https.Server = tlsBundle
     ? https.createServer({ key: tlsBundle.key, cert: tlsBundle.cert }, requestHandler)
     : http.createServer(requestHandler);
+
+  // Optimize LAN throughput: disable Nagle's algorithm and keep connections warm for parallel workers
+  server.keepAliveTimeout = 15_000;
+  server.headersTimeout = 20_000;
+  server.on('connection', (socket) => {
+    socket.setNoDelay(true);
+  });
 
   // Bind TCP port (strict if explicitly requested, otherwise auto-increment for multi-session support)
   let boundPort = requestedPort;
