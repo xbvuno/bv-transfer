@@ -13,8 +13,6 @@ export interface RunServeCommandOptions {
   alias?: string;
   pin?: string;
   https?: boolean;
-  compress?: boolean;
-  tar?: boolean;
 }
 
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
@@ -46,8 +44,6 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       alias: options.alias,
       pin: options.pin,
       https: options.https,
-      compress: options.compress,
-      tar: options.tar,
       onDownloadProgress: (event) => {
         if (event.done) {
           activeTransfers.delete(event.transferId);
@@ -97,12 +93,6 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       console.log(
         `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}…`)}`,
       );
-    }
-    if (options.compress) {
-      console.log(`  ${chalk.bold('Compression:')} ${chalk.magenta('zstd / gzip enabled (Node 24 native streaming)')}`);
-    }
-    if (options.tar && handle.scan.isDirectory) {
-      console.log(`  ${chalk.bold('Tar stream:')}  ${chalk.cyan('enabled (single-request folder streaming)')}`);
     }
     if (options.pin) {
       console.log(`  ${chalk.bold('PIN:')}         ${chalk.yellow(options.pin)}`);

@@ -88,13 +88,11 @@ describe('end-to-end client <-> server file transfer', () => {
     const server = await startShareServer({
       targetPath: sourceDir,
       port: 18696,
-      compress: true,
       enableDiscovery: false,
     });
     activeServers.push(server);
 
     const host = await fetchHostManifest('127.0.0.1', server.port);
-    expect(host.serverPrefersCompress).toBe(true);
 
     const logFile = Object.values(host.files).find((f) => f.fileName.endsWith('/server.log'))!;
     const zipFile = Object.values(host.files).find((f) => f.fileName.endsWith('/bundle.zip'))!;
@@ -169,14 +167,11 @@ describe('end-to-end client <-> server file transfer', () => {
     const server = await startShareServer({
       targetPath: sourceDir,
       port: 18708,
-      tar: true,
-      compress: true,
       enableDiscovery: false,
     });
     activeServers.push(server);
 
     const host = await fetchHostManifest('127.0.0.1', server.port);
-    expect(host.serverPrefersTar).toBe(true);
 
     const rootName = path.basename(sourceDir);
     const entry = host.entries[0]!;

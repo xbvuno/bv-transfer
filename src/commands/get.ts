@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { checkbox, Separator } from '@inquirer/prompts';
+import { checkbox, confirm, Separator } from '@inquirer/prompts';
 import chalk from 'chalk';
 import ora from 'ora';
 import {
@@ -23,8 +23,6 @@ export interface RunGetCommandOptions {
   timeout?: number;
   pin?: string;
   https?: boolean;
-  compress?: boolean;
-  tar?: boolean;
   overwrite?: boolean;
   concurrency?: number;
 }
@@ -167,15 +165,38 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
     throw err;
   }
 
+  const hasFolders = selected.some((target) => target.entry.kind === 'folder');
+  let useTar = false;
+  let useCompress = false;
+
+  try {
+    if (hasFolders) {
+      useTar = await confirm({
+        message: 'Receive selected folder(s) as a single tar stream? (fastest for many small files)',
+        default: false,
+      });
+    }
+
+    useCompress = await confirm({
+      message: useTar
+        ? 'Enable streaming compression (zstd / gzip)?'
+        : 'Compress files on-the-fly with zstd / gzip? (auto-skips already-compressed media & archives)',
+      default: false,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'ExitPromptError') {
+      console.log(chalk.dim('\nSelection cancelled.'));
+      return;
+    }
+    throw err;
+  }
+
   const tarTargets: SelectedTarget[] = [];
   const nonTarFolderTargets: SelectedTarget[] = [];
   const fileTasks: Array<{ host: DiscoveredHost; file: SelectableEntry['files'][number] }> = [];
 
   for (const target of selected) {
-    const useTar =
-      target.entry.kind === 'folder' &&
-      Boolean(options.tar || target.host.serverPrefersTar);
-    if (useTar) {
+    if (target.entry.kind === 'folder' && useTar) {
       tarTargets.push(target);
     } else {
       if (target.entry.kind === 'folder') {
@@ -202,7 +223,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
     ).start();
     try {
       const result = await downloadFolderTar(host, entry, destDir, {
-        compress: options.compress,
+        compress: useCompress,
         overwrite: options.overwrite,
         onProgress: (received, total) => {
           const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 100;
@@ -256,7 +277,7 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
 
     const { succeeded, failed } = await downloadFilesParallel(fileTasks, destDir, {
       concurrency,
-      compress: options.compress,
+      compress: useCompress,
       overwrite: options.overwrite,
       onFileProgress: (task, received, total) => {
         fileBytesMap.set(taskKey(task.host, task.file.id), Math.min(received, task.file.size));

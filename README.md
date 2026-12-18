@@ -23,10 +23,9 @@ Share any file or folder over your local Wi-Fi/Ethernet network directly from th
 - **Dynamic Interactive Selector** — Browse all discovered hosts grouped by `ip:port` using arrow keys, toggle multiple files/folders with `Space`, and press `Enter` to download.
 - **Direct Host Mode** — Target a specific IP with `-f 192.168.1.10` (port is optional and defaults to `6686`).
 - **CPU-Thread Parallel Downloads** — Automatically scales parallel file downloads to your machine's available CPU threads (`os.availableParallelism()`), tunable via `--concurrency`.
-- **Node 24 Native Zstandard (`-c`)** — Streams native `zstd` compression (4–6× faster than gzip, with automatic `gzip` fallback) via `node:zlib`, skipping tiny files and already-compressed media, archives, and game containers (`.pak`, `.vpk`, `.mp4`, `.zip`, `.png`, …).
+- **Node 24 Native Zstandard & Interactive Tar** — After choosing files/folders in `--get`, interactively pick whether to stream folders as a single `.tar` archive and whether to enable on-the-fly native `zstd` compression (4–6× faster than gzip, with automatic `gzip` fallback and smart exclusion of media, archives, and game containers).
 - **High-Throughput LAN Engine** — Persistent HTTP/HTTPS Keep-Alive connection pools, `TCP_NODELAY`, and 256 KB streaming I/O buffers saturate Gigabit and 2.5 Gbps LAN links.
-- **SHA-256 Integrity & Folder Authenticity** — Verifies every file with `SHA-256` (with batch hash pre-checking and 1 automatic retry on transient mismatch), preserves empty subdirectories, and validates a **canonical SHA-256 folder tree digest** after transfer — even **without `--tar`**.
-- **Streaming Tar Archives (`--tar`)** — Transfers entire folders in a single streaming `.tar` (or `.tar.zst` with `-c`) request with zero temp files on disk — ideal for projects with thousands of small files.
+- **SHA-256 Integrity & Folder Authenticity** — Verifies every file with `SHA-256` (with batch hash pre-checking and 1 automatic retry on transient mismatch), preserves empty subdirectories, and validates a **canonical SHA-256 folder tree digest** after transfer — even **without tar**.
 - **Smart SHA-256 Resume & Atomic Writes** — Checks size and `SHA-256` (via `HEAD`) before skipping existing files, automatically re-downloading truncated or modified files, and writes to `.bvpart` until verified. Pass `-o, --overwrite` to force re-download.
 - **Live Progress on Client & Server** — Real-time `%` progress for both total transfer and current file on `--get`, plus live per-client `%` transfer progress on `--serve`.
 - **Optional HTTPS (`--https`)** — Generates an ephemeral self-signed TLS certificate in memory (LocalSend v2 style) for encrypted transfers on untrusted Wi-Fi networks.
@@ -132,8 +131,6 @@ bv-transfer -g ./downloads -f 192.168.1.10 --pin 1234
 
 | Short | Long | Argument | Default | Description |
 | --- | --- | --- | --- | --- |
-| `-c` | `--compress` | — | `false` | Enable on-the-fly native `zstd` (fallback `gzip`) streaming compression |
-| — | `--tar` | — | `false` | Stream folders as a single `.tar` / `.tar.zst` archive (zero temp files) |
 | — | `--https` | — | `false` | Use encrypted HTTPS with an ephemeral self-signed TLS certificate |
 | — | `--pin` | `<pin>` | — | Optional PIN to protect a share or authenticate a download |
 

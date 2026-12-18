@@ -60,8 +60,6 @@ interface RawCliOptions {
   name?: string;
   timeout?: number;
   pin?: string;
-  compress?: boolean;
-  tar?: boolean;
   https?: boolean;
   overwrite?: boolean;
   concurrency?: number;
@@ -96,8 +94,6 @@ export function createProgram(
       `LAN multicast discovery timeout in milliseconds (default: ${DEFAULT_DISCOVERY_TIMEOUT_MS})`,
       parseTimeoutOption,
     )
-    .option('-c, --compress', 'Enable on-the-fly zstd/gzip streaming compression for compressible files')
-    .option('--tar', 'Stream folders as a single tar / tar.zst archive (fastest for many small files)')
     .option('--https', 'Use encrypted HTTPS with an ephemeral self-signed TLS certificate')
     .option('-o, --overwrite', 'Overwrite existing files instead of skipping them')
     .option(
@@ -127,8 +123,6 @@ export function createProgram(
           alias: opts.name,
           pin: opts.pin,
           https: opts.https,
-          compress: opts.compress,
-          tar: opts.tar,
         });
         return;
       }
@@ -140,8 +134,6 @@ export function createProgram(
         timeout: opts.timeout,
         pin: opts.pin,
         https: opts.https,
-        compress: opts.compress,
-        tar: opts.tar,
         overwrite: opts.overwrite,
         concurrency: opts.concurrency,
       });

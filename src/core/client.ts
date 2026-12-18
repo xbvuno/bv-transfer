@@ -188,8 +188,6 @@ export async function fetchHostManifest(
     ip,
     port,
     protocol,
-    serverPrefersCompress: res.headers['x-bv-compress'] === '1',
-    serverPrefersTar: res.headers['x-bv-tar'] === '1',
     info: data.info,
     sessionId: data.sessionId,
     files: data.files,
@@ -296,7 +294,7 @@ async function performSingleDownloadAttempt(
   url.searchParams.set('sessionId', host.sessionId);
   url.searchParams.set('fileId', file.id);
 
-  const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
+  const wantCompress = Boolean(options.compress);
   const headers: Record<string, string> = wantCompress
     ? { 'Accept-Encoding': 'zstd, gzip' }
     : {};
@@ -464,7 +462,7 @@ export async function downloadFolderTar(
   const url = new URL(`${host.protocol}://${host.ip}:${host.port}/api/localsend/v2/download-tar`);
   url.searchParams.set('sessionId', host.sessionId);
 
-  const wantCompress = Boolean(options.compress || host.serverPrefersCompress);
+  const wantCompress = Boolean(options.compress);
   const headers: Record<string, string> = wantCompress
     ? { 'Accept-Encoding': 'zstd, gzip' }
     : {};
