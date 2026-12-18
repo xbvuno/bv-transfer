@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { checkbox, confirm, Separator } from '@inquirer/prompts';
+import { checkbox, confirm, password, Separator } from '@inquirer/prompts';
 import chalk from 'chalk';
 import ora from 'ora';
 import {
@@ -31,6 +31,57 @@ interface SelectedTarget {
   entry: SelectableEntry;
 }
 
+async function fetchManifestInteractive(
+  ip: string,
+  port: number,
+  options: { pin?: string; protocol?: 'http' | 'https' },
+  spinner?: ReturnType<typeof ora>,
+): Promise<DiscoveredHost | null> {
+  try {
+    return await fetchHostManifest(ip, port, options);
+  } catch (err) {
+    if (!(err instanceof Error) || err.name !== 'AuthError') {
+      throw err;
+    }
+
+    spinner?.stop();
+    let lastError: Error = err;
+
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      let enteredPin: string;
+      try {
+        enteredPin = await password({
+          message:
+            attempt === 1
+              ? `Host ${ip}:${port} requires a PIN:`
+              : `Invalid PIN for ${ip}:${port}. Try again (${attempt}/3):`,
+          mask: '*',
+        });
+      } catch (promptErr) {
+        if (promptErr instanceof Error && promptErr.name === 'ExitPromptError') {
+          return null;
+        }
+        throw promptErr;
+      }
+
+      try {
+        return await fetchHostManifest(ip, port, {
+          ...options,
+          pin: enteredPin,
+        });
+      } catch (retryErr) {
+        if (retryErr instanceof Error && retryErr.name === 'AuthError') {
+          lastError = retryErr;
+          continue;
+        }
+        throw retryErr;
+      }
+    }
+
+    throw lastError;
+  }
+}
+
 export async function runGetCommand(options: RunGetCommandOptions): Promise<void> {
   const destDir = path.resolve(options.destination || '.');
   const hosts: DiscoveredHost[] = [];
@@ -54,10 +105,19 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
 
     const spinner = ora(`Connecting to ${parsed.host}:${parsed.port}...`).start();
     try {
-      const host = await fetchHostManifest(parsed.host, parsed.port, {
-        pin: options.pin,
-        protocol: explicitProtocol,
-      });
+      const host = await fetchManifestInteractive(
+        parsed.host,
+        parsed.port,
+        {
+          pin: options.pin,
+          protocol: explicitProtocol,
+        },
+        spinner,
+      );
+      if (!host) {
+        console.log(chalk.dim('\nPIN entry cancelled.'));
+        return;
+      }
       hosts.push(host);
       spinner.succeed(
         `Connected to ${chalk.cyan(`${host.protocol}://${host.ip}:${host.port}`)} (${host.info.alias})`,
@@ -94,9 +154,35 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
         ),
       );
 
-      for (const result of settled) {
+      const authRequiredPeers: typeof peers = [];
+      for (let i = 0; i < settled.length; i++) {
+        const result = settled[i]!;
         if (result.status === 'fulfilled') {
           hosts.push(result.value);
+        } else if (result.reason instanceof Error && result.reason.name === 'AuthError') {
+          const peer = peers[i];
+          if (peer) authRequiredPeers.push(peer);
+        }
+      }
+
+      // Prompt interactively for any discovered host protected by a PIN
+      if (authRequiredPeers.length > 0) {
+        spinner.stop();
+        for (const peer of authRequiredPeers) {
+          try {
+            const unlocked = await fetchManifestInteractive(peer.ip, peer.port, {
+              protocol: peer.info.protocol,
+            });
+            if (unlocked) {
+              hosts.push(unlocked);
+            }
+          } catch (pinErr) {
+            console.error(
+              chalk.yellow(
+                `  Skipped ${peer.ip}:${peer.port}: ${pinErr instanceof Error ? pinErr.message : String(pinErr)}`,
+              ),
+            );
+          }
         }
       }
 

@@ -132,7 +132,7 @@ bv-transfer -g ./downloads -f 192.168.1.10 --pin 1234
 
 | Short | Long | Argument | Default | Description |
 | --- | --- | --- | --- | --- |
-| — | `--pin` | `<pin>` | — | Optional PIN to protect a share or authenticate a download |
+| — | `--pin` | `<pin>` | — | Optional PIN to protect a share (`--get` prompts automatically if omitted) |
 
 ### Global Flags
 
