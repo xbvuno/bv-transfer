@@ -22,20 +22,30 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
 
   const activeTransfers = new Map<string, DownloadProgressEvent>();
   const isTty = Boolean(process.stdout.isTTY);
+  let renderedActiveLines = 0;
 
-  const renderActiveLine = () => {
+  const clearActiveBlock = () => {
+    if (!isTty || renderedActiveLines === 0) return;
+    process.stdout.write(`\x1b[${renderedActiveLines}A\r\x1b[J`);
+    renderedActiveLines = 0;
+  };
+
+  const renderActiveBlock = () => {
     if (!isTty) return;
-    if (activeTransfers.size === 0) {
-      process.stdout.write('\r\x1b[2K');
-      return;
+    clearActiveBlock();
+    if (activeTransfers.size === 0) return;
+
+    const lines: string[] = [];
+    for (const transfer of activeTransfers.values()) {
+      const codecLabel = transfer.codec ?? 'gzip';
+      const compressBadge = transfer.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
+      lines.push(
+        `${chalk.cyan('^')} ${chalk.cyan(transfer.clientIp)} <- ${chalk.bold(transfer.fileName)} ${chalk.yellow.bold(`${transfer.percent}%`)} ${chalk.dim(`(${formatBytes(transfer.sentBytes)} / ${formatBytes(transfer.totalBytes)})`)}${compressBadge}`,
+      );
     }
-    const entries = Array.from(activeTransfers.values());
-    const primary = entries[entries.length - 1]!;
-    const extra = entries.length > 1 ? chalk.dim(` (+${entries.length - 1} active)`) : '';
-    const codecLabel = primary.codec ?? 'gzip';
-    const compressBadge = primary.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
-    const line = `${chalk.cyan('^')} ${chalk.cyan(primary.clientIp)} <- ${chalk.bold(primary.fileName)} ${chalk.yellow.bold(`${primary.percent}%`)} ${chalk.dim(`(${formatBytes(primary.sentBytes)} / ${formatBytes(primary.totalBytes)})`)}${compressBadge}${extra}`;
-    process.stdout.write(`\r\x1b[2K${line}`);
+
+    process.stdout.write(`${lines.join('\n')}\n`);
+    renderedActiveLines = lines.length;
   };
 
   try {
@@ -48,20 +58,18 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       https: !options.http,
       onDownloadProgress: (event) => {
         if (event.done) {
+          clearActiveBlock();
           activeTransfers.delete(event.transferId);
-          if (isTty) {
-            process.stdout.write('\r\x1b[2K');
-          }
           const time = new Date().toLocaleTimeString();
           const codecLabel = event.codec ?? 'gzip';
           const compressBadge = event.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
           console.log(
             `${chalk.green('+')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} <- ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
           );
-          renderActiveLine();
+          renderActiveBlock();
         } else {
           activeTransfers.set(event.transferId, event);
-          renderActiveLine();
+          renderActiveBlock();
         }
       },
     });
@@ -123,6 +131,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     console.log(chalk.dim('  Press Ctrl+C to stop serving.\n'));
 
     const shutdown = async () => {
+      clearActiveBlock();
       console.log(chalk.dim('\nShutting down share server...'));
       await handle.close();
       process.exit(0);
