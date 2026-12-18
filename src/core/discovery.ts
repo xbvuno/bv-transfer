@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import dgram from 'node:dgram';
+import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import {
   DEFAULT_DISCOVERY_TIMEOUT_MS,
@@ -8,7 +10,11 @@ import {
   PROTOCOL_VERSION,
 } from '../constants.js';
 import type { DeviceInfo, DiscoveredPeer, MulticastAnnouncement } from '../types.js';
-import { getLocalIPv4Addresses } from '../utils/network.js';
+import {
+  getLocalIPv4Addresses,
+  getLocalSubnetBroadcasts,
+  getLocalSubnetPrefixes24,
+} from '../utils/network.js';
 
 /**
  * Validates and parses a raw UDP packet into a LocalSend v2 MulticastAnnouncement.
@@ -74,6 +80,7 @@ function joinMulticastSafe(socket: dgram.Socket, group: string): void {
   try {
     socket.setMulticastLoopback(true);
     socket.setMulticastTTL(128);
+    socket.setBroadcast(true);
   } catch {
     // Best effort on restricted environments
   }
@@ -86,7 +93,7 @@ export interface MulticastResponderOptions {
 }
 
 /**
- * Listens for LAN discovery probes over UDP Multicast and replies with this server's DeviceInfo.
+ * Listens for LAN discovery probes over UDP Multicast and UDP Broadcast, replying with DeviceInfo.
  * Uses reuseAddr: true so multiple bv-transfer terminal sessions on the same host can coexist.
  */
 export class MulticastResponder {
@@ -170,14 +177,123 @@ export class MulticastResponder {
   }
 }
 
+function probeHostInfo(
+  ip: string,
+  port: number,
+  protocol: 'https' | 'http',
+  timeoutMs: number,
+): Promise<DiscoveredPeer | null> {
+  return new Promise((resolve) => {
+    const requestFn = protocol === 'https' ? https.request : http.request;
+    const req = requestFn(
+      {
+        hostname: ip,
+        port,
+        path: '/api/localsend/v2/info',
+        method: 'GET',
+        timeout: timeoutMs,
+        ...(protocol === 'https' ? { rejectUnauthorized: false } : {}),
+      },
+      (res) => {
+        if ((res.statusCode ?? 0) !== 200) {
+          res.resume();
+          resolve(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('error', () => resolve(null));
+        res.on('end', () => {
+          const parsed = parseAnnouncement(Buffer.concat(chunks));
+          if (!parsed || !parsed.download) {
+            resolve(null);
+            return;
+          }
+          resolve({
+            ip,
+            port: parsed.port || port,
+            info: {
+              alias: parsed.alias,
+              version: parsed.version,
+              deviceModel: parsed.deviceModel,
+              deviceType: parsed.deviceType,
+              fingerprint: parsed.fingerprint,
+              port: parsed.port || port,
+              protocol,
+              download: parsed.download,
+            },
+          });
+        });
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy();
+      resolve(null);
+    });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+
+/**
+ * Layer 3 fallback: fast parallel `/24` HTTPS/HTTP probe on the local LAN subnet
+ * for routers that drop both UDP Multicast and UDP Broadcast between Wi-Fi and Ethernet.
+ */
+async function scanSubnetHosts(
+  port: number,
+  probeTimeoutMs = 350,
+  concurrency = 64,
+): Promise<DiscoveredPeer[]> {
+  const prefixes = getLocalSubnetPrefixes24().slice(0, 2);
+  if (prefixes.length === 0) return [];
+
+  const targets: string[] = [];
+  for (const prefix of prefixes) {
+    for (let octet = 1; octet <= 254; octet++) {
+      targets.push(`${prefix}.${octet}`);
+    }
+  }
+
+  const found: DiscoveredPeer[] = [];
+  let nextIdx = 0;
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, targets.length) }, async () => {
+      while (nextIdx < targets.length) {
+        const ip = targets[nextIdx];
+        nextIdx += 1;
+        if (!ip) break;
+
+        const httpsPeer = await probeHostInfo(ip, port, 'https', probeTimeoutMs);
+        if (httpsPeer) {
+          found.push(httpsPeer);
+          continue;
+        }
+        const httpPeer = await probeHostInfo(ip, port, 'http', probeTimeoutMs);
+        if (httpPeer) {
+          found.push(httpPeer);
+        }
+      }
+    }),
+  );
+
+  return found;
+}
+
 export interface DiscoverHostsOptions {
   timeoutMs?: number;
   multicastGroup?: string;
   multicastPort?: number;
+  /** Enable fast /24 HTTPS/HTTP subnet fallback if UDP discovery finds 0 hosts (default: true). */
+  enableSubnetFallback?: boolean;
 }
 
 /**
- * Discovers active bv-transfer / LocalSend Download API hosts on the local network.
+ * Discovers active bv-transfer / LocalSend Download API hosts on the local network using 3 layers:
+ * 1. Per-interface UDP Multicast (224.0.0.167)
+ * 2. UDP Subnet Broadcast (e.g. 192.168.1.255 + 255.255.255.255)
+ * 3. Fast parallel `/24` HTTPS/HTTP subnet probe fallback if UDP finds 0 hosts
  */
 export async function discoverHosts(
   options: DiscoverHostsOptions = {},
@@ -185,6 +301,7 @@ export async function discoverHosts(
   const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
   const multicastGroup = options.multicastGroup ?? MULTICAST_GROUP;
   const multicastPort = options.multicastPort ?? DEFAULT_PORT;
+  const enableSubnetFallback = options.enableSubnetFallback ?? true;
   const clientFingerprint = crypto.randomUUID();
 
   const peers = new Map<string, DiscoveredPeer>();
@@ -228,6 +345,7 @@ export async function discoverHosts(
       try {
         socket.setMulticastLoopback(true);
         socket.setMulticastTTL(128);
+        socket.setBroadcast(true);
       } catch {
         // Best effort
       }
@@ -249,9 +367,31 @@ export async function discoverHosts(
     } satisfies MulticastAnnouncement),
   );
 
+  const localIps = getLocalIPv4Addresses();
+  const broadcasts = getLocalSubnetBroadcasts();
+
   const sendProbe = () => {
-    socket.send(probePayload, multicastPort, multicastGroup, () => {});
-    // Also probe loopback so local sessions on Windows/CI without multicast routing respond
+    // Layer 1: Send multicast on every local IPv4 interface (prevents WSL/VPN/virtual adapter hijacking)
+    if (localIps.length > 0) {
+      for (const localIp of localIps) {
+        try {
+          socket.setMulticastInterface(localIp);
+          socket.send(probePayload, multicastPort, multicastGroup, () => {});
+        } catch {
+          // Ignore interfaces that don't support multicast
+        }
+      }
+    } else {
+      socket.send(probePayload, multicastPort, multicastGroup, () => {});
+    }
+
+    // Layer 2: UDP Subnet Broadcast (works on routers that block 224.0.0.167 between Wi-Fi and Ethernet)
+    for (const bcast of broadcasts) {
+      socket.send(probePayload, multicastPort, bcast, () => {});
+    }
+    socket.send(probePayload, multicastPort, '255.255.255.255', () => {});
+
+    // Loopback probe for same-machine sessions
     socket.send(probePayload, multicastPort, '127.0.0.1', () => {});
   };
 
@@ -276,6 +416,17 @@ export async function discoverHosts(
       resolve();
     }
   });
+
+  // Layer 3: If UDP returned 0 hosts, fall back to fast parallel /24 HTTPS/HTTP probe
+  if (peers.size === 0 && enableSubnetFallback) {
+    const subnetPeers = await scanSubnetHosts(multicastPort);
+    for (const peer of subnetPeers) {
+      const key = `${peer.ip}:${peer.port}`;
+      if (!peers.has(key)) {
+        peers.set(key, peer);
+      }
+    }
+  }
 
   return Array.from(peers.values()).sort((a, b) =>
     `${a.ip}:${a.port}`.localeCompare(`${b.ip}:${b.port}`),

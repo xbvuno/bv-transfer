@@ -34,6 +34,7 @@ export interface ScanResult {
   emptyDirs: string[];
   totalSize: number;
   fileCount: number;
+  skippedCount: number;
 }
 
 export interface PrepareDownloadResponse {
@@ -88,6 +89,7 @@ export interface ServeOptions {
   https?: boolean;
   multicastPort?: number;
   enableDiscovery?: boolean;
+  onScanProgress?: (fileCount: number, totalSize: number) => void;
   onDownload?: (event: DownloadEvent) => void;
   onDownloadProgress?: (event: DownloadProgressEvent) => void;
 }

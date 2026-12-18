@@ -1,7 +1,13 @@
 import type os from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PORT } from '../src/constants.js';
-import { formatBytes, getLocalIPv4Addresses, parseHostAddress } from '../src/utils/network.js';
+import {
+  formatBytes,
+  getLocalIPv4Addresses,
+  getLocalSubnetBroadcasts,
+  getLocalSubnetPrefixes24,
+  parseHostAddress,
+} from '../src/utils/network.js';
 
 describe('parseHostAddress', () => {
   it('defaults port to 6686 when only an IPv4 address is provided', () => {
@@ -133,6 +139,17 @@ describe('getLocalIPv4Addresses', () => {
       '10.8.0.2',
       '172.20.0.5',
       '203.0.113.10',
+    ]);
+
+    expect(getLocalSubnetBroadcasts(mockInterfaces)).toContain('192.168.1.255');
+    expect(getLocalSubnetBroadcasts(mockInterfaces)).toContain('10.8.0.255');
+    expect(getLocalSubnetBroadcasts(mockInterfaces)).toContain('172.20.255.255');
+
+    expect(getLocalSubnetPrefixes24(mockInterfaces)).toEqual([
+      '192.168.1',
+      '10.8.0',
+      '172.20.0',
+      '203.0.113',
     ]);
   });
 });

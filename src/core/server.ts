@@ -26,7 +26,7 @@ import {
   negotiateCompression,
   shouldCompressFile,
 } from '../utils/compression.js';
-import { computeCanonicalFolderDigest, computeFileSha256, scanPath } from '../utils/files.js';
+import { computeCanonicalFolderDigest, computeFileSha256, scanPathAsync } from '../utils/files.js';
 import { generateSelfSignedCert } from '../utils/tls.js';
 import { MulticastResponder } from './discovery.js';
 
@@ -124,7 +124,7 @@ function normalizeClientIp(remoteAddress: string | undefined): string {
  * and UDP Multicast discovery.
  */
 export async function startShareServer(options: ServeOptions): Promise<ShareServerHandle> {
-  const scan = scanPath(options.targetPath);
+  const scan = await scanPathAsync(options.targetPath, options.onScanProgress);
   const alias = options.alias?.trim() || os.hostname();
   const useHttps = options.https ?? true;
   const sessionId = crypto.randomUUID();

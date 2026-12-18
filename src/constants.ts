@@ -1,7 +1,7 @@
 import os from 'node:os';
 
 export const APP_NAME = 'bv-transfer';
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.1.0';
 
 /**
  * Default TCP (HTTP) and UDP (Multicast) port.
