@@ -16,7 +16,7 @@ export interface RunServeCommandOptions {
 
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
   const spinner = ora({
-    spinner: 'line',
+    spinner: 'dots',
     text: 'Scanning path and starting share server...',
   }).start();
 
@@ -40,7 +40,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       const codecLabel = transfer.codec ?? 'gzip';
       const compressBadge = transfer.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
       lines.push(
-        `${chalk.cyan('^')} ${chalk.cyan(transfer.clientIp)} <- ${chalk.bold(transfer.fileName)} ${chalk.yellow.bold(`${transfer.percent}%`)} ${chalk.dim(`(${formatBytes(transfer.sentBytes)} / ${formatBytes(transfer.totalBytes)})`)}${compressBadge}`,
+        `${chalk.cyan('↑')} ${chalk.cyan(transfer.clientIp)} ← ${chalk.bold(transfer.fileName)} ${chalk.yellow.bold(`${transfer.percent}%`)} ${chalk.dim(`(${formatBytes(transfer.sentBytes)} / ${formatBytes(transfer.totalBytes)})`)}${compressBadge}`,
       );
     }
 
@@ -64,7 +64,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
           const codecLabel = event.codec ?? 'gzip';
           const compressBadge = event.compressed ? chalk.magenta(` [${codecLabel}]`) : '';
           console.log(
-            `${chalk.green('+')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} <- ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
+            `${chalk.green('✓')} ${chalk.dim(`[${time}]`)} ${chalk.cyan(event.clientIp)} ← ${chalk.bold(event.fileName)} ${chalk.green('100%')} ${chalk.dim(`(${formatBytes(event.totalBytes)})`)}${compressBadge}`,
           );
           renderActiveBlock();
         } else {
@@ -101,7 +101,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     );
     if (handle.protocol === 'https') {
       console.log(
-        `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}...`)}`,
+        `  ${chalk.bold('Security:')}    ${chalk.green('HTTPS (self-signed TLS)')} ${chalk.dim(`fp:${handle.info.fingerprint.slice(0, 12)}…`)}`,
       );
     }
     if (options.pin) {
@@ -117,7 +117,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
           entry.kind === 'folder'
             ? `${chalk.blue.bold(entry.name)} ${chalk.dim(`(${entry.fileCount} files, ${formatBytes(entry.totalSize)})`)}`
             : `${entry.name} ${chalk.dim(`(${formatBytes(entry.totalSize)})`)}`;
-        console.log(`    - ${label}`);
+        console.log(`    · ${label}`);
       }
       if (entries.length > preview.length) {
         console.log(chalk.dim(`    ... and ${entries.length - preview.length} more`));
@@ -141,7 +141,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
     process.once('SIGTERM', () => void shutdown());
   } catch (err) {
     spinner.stopAndPersist({
-      symbol: chalk.red('x'),
+      symbol: chalk.red('×'),
       text: chalk.red(err instanceof Error ? err.message : String(err)),
     });
     process.exitCode = 1;
