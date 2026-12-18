@@ -60,7 +60,7 @@ interface RawCliOptions {
   name?: string;
   timeout?: number;
   pin?: string;
-  https?: boolean;
+  http?: boolean;
   overwrite?: boolean;
   concurrency?: number;
 }
@@ -94,7 +94,7 @@ export function createProgram(
       `LAN multicast discovery timeout in milliseconds (default: ${DEFAULT_DISCOVERY_TIMEOUT_MS})`,
       parseTimeoutOption,
     )
-    .option('--https', 'Use encrypted HTTPS with an ephemeral self-signed TLS certificate')
+    .option('--http', 'Serve over unencrypted HTTP instead of default HTTPS')
     .option('-o, --overwrite', 'Overwrite existing files instead of skipping them')
     .option(
       '--concurrency <number>',
@@ -122,7 +122,7 @@ export function createProgram(
           strictPort: opts.port !== undefined,
           alias: opts.name,
           pin: opts.pin,
-          https: opts.https,
+          http: opts.http,
         });
         return;
       }
@@ -133,7 +133,6 @@ export function createProgram(
         from: opts.from,
         timeout: opts.timeout,
         pin: opts.pin,
-        https: opts.https,
         overwrite: opts.overwrite,
         concurrency: opts.concurrency,
       });

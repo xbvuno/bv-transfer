@@ -22,7 +22,6 @@ export interface RunGetCommandOptions {
   from?: string;
   timeout?: number;
   pin?: string;
-  https?: boolean;
   overwrite?: boolean;
   concurrency?: number;
 }
@@ -37,9 +36,12 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
   const hosts: DiscoveredHost[] = [];
 
   if (options.from) {
-    const inferredHttps =
-      Boolean(options.https) || options.from.trim().toLowerCase().startsWith('https://');
-    const protocol: 'http' | 'https' = inferredHttps ? 'https' : 'http';
+    const trimmedFrom = options.from.trim().toLowerCase();
+    const explicitProtocol: 'http' | 'https' | undefined = trimmedFrom.startsWith('https://')
+      ? 'https'
+      : trimmedFrom.startsWith('http://')
+        ? 'http'
+        : undefined;
 
     let parsed: { host: string; port: number };
     try {
@@ -50,11 +52,11 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       return;
     }
 
-    const spinner = ora(`Connecting to ${protocol}://${parsed.host}:${parsed.port}...`).start();
+    const spinner = ora(`Connecting to ${parsed.host}:${parsed.port}...`).start();
     try {
       const host = await fetchHostManifest(parsed.host, parsed.port, {
         pin: options.pin,
-        protocol,
+        protocol: explicitProtocol,
       });
       hosts.push(host);
       spinner.succeed(

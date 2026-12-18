@@ -126,7 +126,7 @@ function normalizeClientIp(remoteAddress: string | undefined): string {
 export async function startShareServer(options: ServeOptions): Promise<ShareServerHandle> {
   const scan = scanPath(options.targetPath);
   const alias = options.alias?.trim() || os.hostname();
-  const useHttps = options.https ?? false;
+  const useHttps = options.https ?? true;
   const sessionId = crypto.randomUUID();
   const requestedPort = options.port ?? DEFAULT_PORT;
   const strictPort = options.strictPort ?? false;

@@ -12,7 +12,7 @@ export interface RunServeCommandOptions {
   strictPort?: boolean;
   alias?: string;
   pin?: string;
-  https?: boolean;
+  http?: boolean;
 }
 
 export async function runServeCommand(options: RunServeCommandOptions): Promise<void> {
@@ -43,7 +43,7 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
       strictPort: options.strictPort,
       alias: options.alias,
       pin: options.pin,
-      https: options.https,
+      https: !options.http,
       onDownloadProgress: (event) => {
         if (event.done) {
           activeTransfers.delete(event.transferId);
@@ -116,11 +116,10 @@ export async function runServeCommand(options: RunServeCommandOptions): Promise<
 
     const fromTarget =
       handle.port === DEFAULT_PORT ? primaryIp : `${primaryIp}:${handle.port}`;
-    const httpsFlag = handle.protocol === 'https' ? ' --https' : '';
     console.log();
     console.log(
       chalk.dim(
-        `  Receive on another device: bv-transfer -g   or   bv-transfer -g -f ${fromTarget}${httpsFlag}`,
+        `  Receive on another device: bv-transfer -g   or   bv-transfer -g -f ${fromTarget}`,
       ),
     );
     console.log(chalk.dim('  Press Ctrl+C to stop serving.\n'));

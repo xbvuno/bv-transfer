@@ -255,28 +255,41 @@ describe('end-to-end client <-> server file transfer', () => {
     expect(restoredResult.authentic).toBe(true);
   });
 
-  it('supports encrypted HTTPS transfers with an ephemeral self-signed TLS certificate', async () => {
+  it('defaults to encrypted HTTPS and auto-detects both HTTPS and plain HTTP hosts', async () => {
     const payload = 'encrypted LAN transfer payload';
     fs.writeFileSync(path.join(sourceDir, 'secure.txt'), payload);
 
-    const server = await startShareServer({
+    // 1. Default server uses HTTPS with ephemeral self-signed TLS cert
+    const httpsServer = await startShareServer({
       targetPath: sourceDir,
       port: 18716,
-      https: true,
       enableDiscovery: false,
     });
-    activeServers.push(server);
-    expect(server.protocol).toBe('https');
-    expect(server.info.protocol).toBe('https');
-    expect(server.info.fingerprint).toMatch(/^[0-9A-F]{64}$/);
+    activeServers.push(httpsServer);
+    expect(httpsServer.protocol).toBe('https');
+    expect(httpsServer.info.protocol).toBe('https');
+    expect(httpsServer.info.fingerprint).toMatch(/^[0-9A-F]{64}$/);
 
-    const host = await fetchHostManifest('127.0.0.1', server.port, { protocol: 'https' });
-    expect(host.protocol).toBe('https');
+    // Auto-detects HTTPS without passing protocol
+    const httpsHost = await fetchHostManifest('127.0.0.1', httpsServer.port);
+    expect(httpsHost.protocol).toBe('https');
+    const httpsFile = Object.values(httpsHost.files)[0]!;
+    const httpsRes = await downloadFile(httpsHost, httpsFile, destDir);
+    expect(httpsRes.verified).toBe(true);
+    expect(fs.readFileSync(httpsRes.savedPath, 'utf8')).toBe(payload);
 
-    const file = Object.values(host.files)[0]!;
-    const res = await downloadFile(host, file, destDir);
-    expect(res.verified).toBe(true);
-    expect(fs.readFileSync(res.savedPath, 'utf8')).toBe(payload);
+    // 2. Plain HTTP server (--http) is also auto-detected via fallback
+    const httpServer = await startShareServer({
+      targetPath: sourceDir,
+      port: 18718,
+      https: false,
+      enableDiscovery: false,
+    });
+    activeServers.push(httpServer);
+    expect(httpServer.protocol).toBe('http');
+
+    const httpHost = await fetchHostManifest('127.0.0.1', httpServer.port);
+    expect(httpHost.protocol).toBe('http');
   });
 
   it('downloads multiple files concurrently using downloadFilesParallel', async () => {
