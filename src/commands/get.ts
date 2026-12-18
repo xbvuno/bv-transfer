@@ -286,8 +286,8 @@ export async function runGetCommand(options: RunGetCommandOptions): Promise<void
       loop: false,
       theme: {
         icon: {
-          checked: chalk.green('▣'),
-          unchecked: '☐',
+          checked: chalk.green('◉'),
+          unchecked: '◯',
           cursor: chalk.cyan('▸'),
         },
       },
